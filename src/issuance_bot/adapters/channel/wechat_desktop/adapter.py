@@ -23,6 +23,7 @@ class WeChatDesktopAdapter:
     CHAT_INPUT_FIELD_ID = "chat_input_field"
     CURRENT_CHAT_NAME_LABEL_ID = "current_chat_name_label"
     SESSION_ITEM_PREFIX = "session_item_"
+    SAVE_AS_MENU_DOWN_STEPS = 3
 
     DEFAULT_WINDOW_TITLE = "微信"
 
@@ -406,6 +407,20 @@ class WeChatDesktopAdapter:
             return MessageType.TIMESTAMP.value
         return MessageType.TEXT.value
 
+    def _select_save_as_by_keyboard(
+        self,
+        *,
+        press_fn: Callable[[str], None],
+        sleep_fn: Callable[[float], None] = time.sleep,
+        down_steps: int | None = None,
+    ) -> None:
+        steps = self.SAVE_AS_MENU_DOWN_STEPS if down_steps is None else max(down_steps, 0)
+        for _ in range(steps):
+            press_fn("down")
+            sleep_fn(0.1)
+        press_fn("enter")
+        sleep_fn(1.2)
+
     def find_image_items(self) -> dict[str, Any]:
         try:
             ctx = self._get_wechat_window()
@@ -468,25 +483,7 @@ class WeChatDesktopAdapter:
         try:
             pyautogui.rightClick(image_info["click_x"], image_info["click_y"])
             time.sleep(1)
-
-            app = Application(backend="uia").connect(handle=hwnd)
-            window = app.window(handle=hwnd)
-
-            save_as_menu = None
-            for ctrl in window.descendants():
-                try:
-                    if ctrl.friendly_class_name() == "MenuItem" and "另存为" in ctrl.window_text():
-                        save_as_menu = ctrl
-                        break
-                except Exception:
-                    pass
-
-            if not save_as_menu:
-                pyautogui.press("escape")
-                return {"success": False, "error": "Save As menu item not found"}
-
-            save_as_menu.click_input()
-            time.sleep(1.5)
+            self._select_save_as_by_keyboard(press_fn=pyautogui.press)
 
             app = Application(backend="uia").connect(handle=hwnd)
             window = app.window(handle=hwnd)
