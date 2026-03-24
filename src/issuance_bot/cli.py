@@ -4,7 +4,10 @@ import argparse
 import json
 from pathlib import Path
 
+from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
 from issuance_bot.app.bootstrap import build_app_context
+from issuance_bot.app.workers.channel_ingest_worker import ChannelIngestWorker
+from issuance_bot.infra.db.session import session_scope
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -26,12 +29,28 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Enable SQLAlchemy echo when initializing the database.",
     )
 
+    channel_sync_parser = subparsers.add_parser(
+        "channel-sync-once",
+        help="Run a single unread-driven WeChat sync and persist new events.",
+    )
+    channel_sync_parser.add_argument(
+        "--session",
+        required=True,
+        help="WeChat session name to monitor, for example 'testbot'.",
+    )
+    channel_sync_parser.add_argument(
+        "--max-last-n",
+        type=int,
+        default=20,
+        help="Upper bound for the overlap window used when reading recent messages.",
+    )
+
     return parser
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     env_file = Path(args.env_file).resolve() if args.env_file else None
 
     if args.command == "show-settings":
@@ -59,6 +78,25 @@ def main() -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.command == "channel-sync-once":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = WeChatDesktopAdapter(
+            window_title=context.settings.wechat_window_title,
+            save_dir=context.settings.resolved_wechat_download_dir,
+            screenshot_dir=context.settings.resolved_wechat_screenshot_dir,
+        )
+        with session_scope(context.engine) as db_session:
+            worker = ChannelIngestWorker(
+                adapter=adapter,
+                db_session=db_session,
+                session_name=args.session,
+                max_last_n=int(args.max_last_n),
+            )
+            result = worker.run_once()
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 
     parser.error(f"Unsupported command: {args.command}")
