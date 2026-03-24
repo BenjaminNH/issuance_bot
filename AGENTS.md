@@ -175,11 +175,32 @@
 1. `src/` 骨架、配置、日志、SQLite 已完成
 2. `wechat_desktop` adapter 已迁移并完成真实会话验证
 3. `gmail` adapter、OAuth bootstrap、mail worker 已迁移并通过单元测试
+4. 微信监听底座已正式落入 `services/channel_listener.py` 与 `app/workers/channel_worker.py`
+5. 微信单次同步入口已可把新消息正式写入 `ChatSession / InboundEvent / MediaAsset`
 
 Gmail 初始化入口：
 
 1. 模块方式：`python -m issuance_bot.tools.gmail_oauth_bootstrap --help`
 2. 安装脚本方式：`issuance-bot-gmail-oauth-bootstrap --help`
+
+微信单次同步入口：
+
+1. 模块方式：`python -m issuance_bot.cli channel-sync-once --session testbot`
+2. 安装脚本方式：`issuance-bot channel-sync-once --session testbot`
+
+当前事件层最小闭环文件：
+
+1. `src/issuance_bot/infra/db/repositories/channel_event_repository.py`
+2. `src/issuance_bot/services/channel_event_ingest.py`
+3. `src/issuance_bot/app/workers/channel_ingest_worker.py`
+
+当前事件层已验证行为：
+
+1. `channel-sync-once` 会初始化运行目录和 SQLite 表
+2. 会从数据库回填最近消息窗口，辅助跨进程去重
+3. 会把新增微信消息写入 `ChatSession / InboundEvent`
+4. 对新增图片消息会下载文件并创建 `MediaAsset`
+5. 动画表情当前仍落在文本消息分支，但会在 `raw_payload.subtype=animated_emoji` 中保留特征
 
 ## 11. 风险提醒
 

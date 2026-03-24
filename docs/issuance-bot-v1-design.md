@@ -1107,6 +1107,13 @@ issuance_bot/
 - 能发送测试文本/文件
 - 能执行 Gmail OAuth 并轮询邮件
 
+当前已落地：
+
+- `channel_listener` 与 `channel_worker` 已正式收编，支持未读触发、重叠窗口读取与消息差分
+- `channel-sync-once` CLI 已落地，可手动执行一次微信同步
+- 微信新增消息已可正式写入 `ChatSession / InboundEvent / MediaAsset`
+- 图片下载已采用真实验证过的 `另存为` 流程，直接落到项目运行目录
+
 ## 阶段 2：Case 编排主干
 
 产出：
