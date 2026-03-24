@@ -3,6 +3,7 @@
 __all__ = [
     "ChannelEventIngestService",
     "ChannelListenerState",
+    "OcrIngestService",
     "compute_new_messages",
     "compute_window_size",
 ]
@@ -13,6 +14,10 @@ def __getattr__(name: str) -> object:
         from issuance_bot.services.channel_event_ingest import ChannelEventIngestService
 
         return ChannelEventIngestService
+    if name == "OcrIngestService":
+        from issuance_bot.services.ocr_ingest import OcrIngestService
+
+        return OcrIngestService
     if name in {"ChannelListenerState", "compute_new_messages", "compute_window_size"}:
         from issuance_bot.services.channel_listener import ChannelListenerState, compute_new_messages, compute_window_size
 

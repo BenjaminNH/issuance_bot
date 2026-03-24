@@ -32,6 +32,11 @@ class AppSettings(BaseSettings):
 
     ocr_provider: str = "tencent_ocr"
     ocr_concurrency: int = 2
+    ocr_raw_result_dir: Path | None = None
+    tencent_secret_id: str | None = None
+    tencent_secret_key: str | None = None
+    tencent_ocr_region: str = "ap-guangzhou"
+    tencent_ocr_endpoint: str = "ocr.tencentcloudapi.com"
     vision_fallback_provider: str = "disabled"
     vision_fallback_model: str | None = None
     llm_provider: str = "disabled"
@@ -67,6 +72,10 @@ class AppSettings(BaseSettings):
         return (self.resolved_app_data_dir / "mail").resolve()
 
     @property
+    def resolved_ocr_result_dir(self) -> Path:
+        return (self.ocr_raw_result_dir or (self.resolved_app_data_dir / "channel" / "ocr")).resolve()
+
+    @property
     def resolved_gmail_sync_state_path(self) -> Path:
         return (self.gmail_sync_state_path or (self.resolved_mail_dir / "gmail-sync-state.json")).resolve()
 
@@ -88,6 +97,7 @@ class AppSettings(BaseSettings):
             self.resolved_wechat_download_dir,
             self.resolved_wechat_screenshot_dir,
             self.resolved_mail_dir,
+            self.resolved_ocr_result_dir,
             self.resolved_browser_dir,
             self.resolved_diagnostics_dir,
             self.resolved_cases_dir,
@@ -114,6 +124,11 @@ class AppSettings(BaseSettings):
             "gmail_search_query": self.gmail_search_query,
             "gmail_sync_state_path": str(self.resolved_gmail_sync_state_path),
             "ocr_provider": self.ocr_provider,
+            "ocr_concurrency": self.ocr_concurrency,
+            "ocr_raw_result_dir": str(self.resolved_ocr_result_dir),
+            "tencent_secret_id_configured": bool(self.tencent_secret_id),
+            "tencent_ocr_region": self.tencent_ocr_region,
+            "tencent_ocr_endpoint": self.tencent_ocr_endpoint,
             "vision_fallback_provider": self.vision_fallback_provider,
             "llm_provider": self.llm_provider,
         }

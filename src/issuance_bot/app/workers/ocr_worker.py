@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+from sqlmodel import Session
+
+from issuance_bot.adapters.ocr.tencent_cloud import TencentCloudOcrAdapter
+from issuance_bot.infra.db.repositories import OcrRepository
+from issuance_bot.infra.settings import AppSettings, load_settings
+from issuance_bot.services.ocr_ingest import OcrIngestService, OcrProviderProtocol
+
+
+def ocr_requirements(settings: AppSettings) -> list[str]:
+    if settings.ocr_provider == "disabled":
+        return ["ocr_provider"]
+    if settings.ocr_provider != "tencent_ocr":
+        return ["ocr_provider_supported"]
+    missing: list[str] = []
+    if not settings.tencent_secret_id:
+        missing.append("tencent_secret_id")
+    if not settings.tencent_secret_key:
+        missing.append("tencent_secret_key")
+    return missing
+
+
+def worker_summary(settings: AppSettings | None = None) -> dict[str, object]:
+    app_settings = settings or load_settings()
+    requires = ocr_requirements(app_settings)
+    configured = not requires
+    status = "configured" if configured else "not_configured"
+    details = (
+        "OCR worker is configured to process pending media assets."
+        if configured
+        else "OCR provider and Tencent Cloud credentials are required."
+    )
+    return {
+        "worker": "ocr_worker",
+        "status": status,
+        "capabilities": {
+            "name": "ocr.worker",
+            "configured": configured,
+            "status": status,
+            "details": details,
+            "ocr_provider": app_settings.ocr_provider,
+            "ocr_concurrency": app_settings.ocr_concurrency,
+            "ocr_raw_result_dir": str(app_settings.resolved_ocr_result_dir),
+            "tencent_secret_id_configured": bool(app_settings.tencent_secret_id),
+            "tencent_ocr_region": app_settings.tencent_ocr_region,
+            "tencent_ocr_endpoint": app_settings.tencent_ocr_endpoint,
+            "requires": requires,
+        },
+    }
+
+
+def build_ocr_provider(
+    settings: AppSettings,
+    *,
+    http_client: httpx.Client | None = None,
+) -> OcrProviderProtocol:
+    requirements = ocr_requirements(settings)
+    if requirements:
+        raise RuntimeError(f"OCR provider is not configured: {', '.join(requirements)}")
+    if settings.ocr_provider != "tencent_ocr":
+        raise RuntimeError(f"Unsupported OCR provider: {settings.ocr_provider}")
+    return TencentCloudOcrAdapter(
+        secret_id=str(settings.tencent_secret_id),
+        secret_key=str(settings.tencent_secret_key),
+        region=settings.tencent_ocr_region,
+        endpoint=settings.tencent_ocr_endpoint,
+        http_client=http_client,
+    )
+
+
+@dataclass(slots=True)
+class OcrWorker:
+    db_session: Session
+    provider: OcrProviderProtocol
+    raw_result_dir: Path
+
+    def run_once(self, *, limit: int) -> dict[str, object]:
+        repository = OcrRepository(self.db_session)
+        ingest_service = OcrIngestService(
+            db_session=self.db_session,
+            provider=self.provider,
+            raw_result_dir=self.raw_result_dir,
+        )
+        media_assets = repository.list_pending_media(limit=limit)
+        results = [ingest_service.process_media_asset(media_asset).as_dict() for media_asset in media_assets]
+        processed_count = sum(1 for result in results if result["status"] == "processed")
+        return {
+            "worker": "ocr_worker",
+            "status": "completed",
+            "selected_count": len(media_assets),
+            "processed_count": processed_count,
+            "results": results,
+        }

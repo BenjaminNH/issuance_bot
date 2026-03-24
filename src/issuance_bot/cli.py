@@ -7,6 +7,7 @@ from pathlib import Path
 from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
 from issuance_bot.app.bootstrap import build_app_context
 from issuance_bot.app.workers.channel_ingest_worker import ChannelIngestWorker
+from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider
 from issuance_bot.infra.db.session import session_scope
 
 
@@ -43,6 +44,17 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=20,
         help="Upper bound for the overlap window used when reading recent messages.",
+    )
+
+    ocr_sync_parser = subparsers.add_parser(
+        "ocr-sync-once",
+        help="Process pending media assets through the configured OCR provider once.",
+    )
+    ocr_sync_parser.add_argument(
+        "--limit",
+        type=int,
+        default=10,
+        help="Maximum number of pending media assets to process in one run.",
     )
 
     return parser
@@ -96,6 +108,20 @@ def main(argv: list[str] | None = None) -> int:
                 max_last_n=int(args.max_last_n),
             )
             result = worker.run_once()
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "ocr-sync-once":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        provider = build_ocr_provider(context.settings)
+        with session_scope(context.engine) as db_session:
+            worker = OcrWorker(
+                db_session=db_session,
+                provider=provider,
+                raw_result_dir=context.settings.resolved_ocr_result_dir,
+            )
+            result = worker.run_once(limit=int(args.limit))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 
