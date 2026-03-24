@@ -177,6 +177,7 @@
 3. `gmail` adapter、OAuth bootstrap、mail worker 已迁移并通过单元测试
 4. 微信监听底座已正式落入 `services/channel_listener.py` 与 `app/workers/channel_worker.py`
 5. 微信单次同步入口已可把新消息正式写入 `ChatSession / InboundEvent / MediaAsset`
+6. OCR 最小主链路已正式落入 `MediaAsset -> OcrResult / MediaAsset.ocr_status`
 
 Gmail 初始化入口：
 
@@ -187,6 +188,11 @@ Gmail 初始化入口：
 
 1. 模块方式：`python -m issuance_bot.cli channel-sync-once --session testbot`
 2. 安装脚本方式：`issuance-bot channel-sync-once --session testbot`
+
+OCR 单次同步入口：
+
+1. 模块方式：`python -m issuance_bot.cli ocr-sync-once --limit 10`
+2. 安装脚本方式：`issuance-bot ocr-sync-once --limit 10`
 
 当前事件层最小闭环文件：
 
@@ -201,6 +207,22 @@ Gmail 初始化入口：
 3. 会把新增微信消息写入 `ChatSession / InboundEvent`
 4. 对新增图片消息会下载文件并创建 `MediaAsset`
 5. 动画表情当前仍落在文本消息分支，但会在 `raw_payload.subtype=animated_emoji` 中保留特征
+
+当前 OCR 最小闭环文件：
+
+1. `src/issuance_bot/adapters/ocr/tencent_cloud/adapter.py`
+2. `src/issuance_bot/infra/db/repositories/ocr_repository.py`
+3. `src/issuance_bot/services/ocr_ingest.py`
+4. `src/issuance_bot/app/workers/ocr_worker.py`
+
+当前 OCR 已验证行为：
+
+1. 只处理 `MediaAsset.ocr_status = pending` 的媒体
+2. 腾讯云 provider 当前主链路是：`ClassifyDetectOCR` -> 定向 OCR 接口
+3. 当前已接的定向接口：`IDCardOCR`、`DriverLicenseOCR`、`VehicleLicenseOCR`
+4. 原始 OCR 响应会落到 `var/channel/ocr/`
+5. OCR 成功后会写 `OcrResult`，并回写 `MediaAsset.ocr_status=completed` 与 `doc_type`
+6. 若 OCR 失败，会把 `MediaAsset.ocr_status` 标记为 `failed`
 
 ## 11. 风险提醒
 
