@@ -487,6 +487,26 @@ class WeChatDesktopAdapter:
 
         return False
 
+    def _find_save_button(self, dialog: Any) -> Any | None:
+        for ctrl in dialog.descendants():
+            try:
+                if ctrl.friendly_class_name() != "Button" or not ctrl.is_visible():
+                    continue
+                if "保存" in str(ctrl.window_text() or ""):
+                    return ctrl
+            except Exception:
+                pass
+        return None
+
+    def _dialog_looks_like_save_dialog(self, dialog: Any) -> bool:
+        try:
+            has_filename_input = self._find_dialog_filename_input(dialog) is not None
+            has_address_bar = self._find_dialog_address_bar_input(dialog) is not None
+            has_save_button = self._find_save_button(dialog) is not None
+            return (has_filename_input or has_address_bar) and has_save_button
+        except Exception:
+            return False
+
     def _fill_save_dialog_input(
         self,
         control: Any,
@@ -516,7 +536,7 @@ class WeChatDesktopAdapter:
             for window in desktop.windows():
                 try:
                     title = str(window.window_text() or "")
-                    if "另存为" in title or "保存" in title:
+                    if "另存为" in title or "保存" in title or self._dialog_looks_like_save_dialog(window):
                         return window
                 except Exception:
                     pass

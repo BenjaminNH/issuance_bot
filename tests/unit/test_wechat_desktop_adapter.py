@@ -83,12 +83,30 @@ class _EditControl:
         self.values.append(value)
 
 
+class _ButtonControl:
+    def __init__(self, *, text: str, visible: bool = True) -> None:
+        self._text = text
+        self._visible = visible
+
+    def friendly_class_name(self) -> str:
+        return "Button"
+
+    def is_visible(self) -> bool:
+        return self._visible
+
+    def window_text(self) -> str:
+        return self._text
+
+    def click_input(self) -> None:
+        return None
+
+
 class _Dialog:
-    def __init__(self, *controls: _EditControl) -> None:
+    def __init__(self, *controls: object) -> None:
         self._controls = list(controls)
         self._rect = _Rect(top=100, bottom=700)
 
-    def descendants(self) -> list[_EditControl]:
+    def descendants(self) -> list[object]:
         return self._controls
 
     def rectangle(self) -> _Rect:
@@ -136,6 +154,19 @@ def test_find_focused_dialog_edit_returns_focused_edit() -> None:
     selected = adapter._find_focused_dialog_edit(dialog)
 
     assert selected is filename_input
+
+
+def test_dialog_looks_like_save_dialog_when_title_is_generic() -> None:
+    adapter = WeChatDesktopAdapter(
+        dependency_loader=lambda _: None,
+        window_enumerator=lambda: [],
+    )
+    address_bar = _EditControl(left=180, top=110, right=760, bottom=150)
+    filename_input = _EditControl(left=200, top=580, right=900, bottom=620)
+    save_button = _ButtonControl(text="保存(S)")
+    dialog = _Dialog(address_bar, filename_input, save_button)
+
+    assert adapter._dialog_looks_like_save_dialog(dialog) is True
 
 
 def test_fill_save_dialog_prefers_absolute_target_path(tmp_path: Path) -> None:
