@@ -421,6 +421,163 @@ class WeChatDesktopAdapter:
         press_fn("enter")
         sleep_fn(1.2)
 
+    def _find_dialog_filename_input(self, dialog: Any) -> Any | None:
+        candidates: list[tuple[int, Any]] = []
+        for ctrl in dialog.descendants():
+            try:
+                if ctrl.friendly_class_name() != "Edit" or not ctrl.is_visible():
+                    continue
+                rect = ctrl.rectangle()
+                if rect.top < 300:
+                    continue
+                candidates.append((rect.top, ctrl))
+            except Exception:
+                pass
+        candidates.sort(key=lambda item: item[0])
+        return candidates[0][1] if candidates else None
+
+    def _find_dialog_address_bar_input(self, dialog: Any) -> Any | None:
+        candidates: list[tuple[int, int, Any]] = []
+        for ctrl in dialog.descendants():
+            try:
+                if ctrl.friendly_class_name() != "Edit" or not ctrl.is_visible():
+                    continue
+                rect = ctrl.rectangle()
+                width = rect.right - rect.left
+                if rect.top > 220 or width < 280:
+                    continue
+                candidates.append((rect.top, -width, ctrl))
+            except Exception:
+                pass
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        return candidates[0][2] if candidates else None
+
+    def _find_focused_dialog_edit(self, dialog: Any) -> Any | None:
+        for ctrl in dialog.descendants():
+            try:
+                if ctrl.friendly_class_name() != "Edit" or not ctrl.is_visible():
+                    continue
+                if ctrl.has_keyboard_focus():
+                    return ctrl
+            except Exception:
+                pass
+        return None
+
+    def _set_edit_text_direct(
+        self,
+        control: Any,
+        *,
+        value: str,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> bool:
+        setter = getattr(control, "set_edit_text", None) or getattr(control, "set_text", None)
+        if setter is not None:
+            setter(value)
+            sleep_fn(0.2)
+            return True
+
+        try:
+            iface_value = getattr(control.element_info, "iface_value", None)
+            if iface_value is not None:
+                iface_value.SetValue(value)
+                sleep_fn(0.2)
+                return True
+        except Exception:
+            pass
+
+        return False
+
+    def _fill_save_dialog_input(
+        self,
+        control: Any,
+        *,
+        value: str,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        setter = getattr(control, "set_edit_text", None) or getattr(control, "set_text", None)
+        if setter is None:
+            raise RuntimeError("Save dialog input control does not support text entry")
+        setter("")
+        sleep_fn(0.2)
+        setter(value)
+        sleep_fn(0.3)
+
+    def _locate_save_dialog(
+        self,
+        *,
+        timeout_seconds: float = 5.0,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> Any | None:
+        from pywinauto import Desktop
+
+        deadline = time.time() + timeout_seconds
+        while time.time() < deadline:
+            desktop = Desktop(backend="uia")
+            for window in desktop.windows():
+                try:
+                    title = str(window.window_text() or "")
+                    if "另存为" in title or "保存" in title:
+                        return window
+                except Exception:
+                    pass
+            sleep_fn(0.2)
+        return None
+
+    def _click_dialog_button(
+        self,
+        dialog: Any,
+        *,
+        labels: tuple[str, ...],
+    ) -> bool:
+        for ctrl in dialog.descendants():
+            try:
+                if ctrl.friendly_class_name() != "Button" or not ctrl.is_visible():
+                    continue
+                if ctrl.window_text() in labels:
+                    ctrl.click_input()
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _prepare_save_dialog_destination(
+        self,
+        dialog: Any,
+        *,
+        filename: str,
+        directory: Path,
+        hotkey_fn: Callable[..., None],
+        press_fn: Callable[[str], None],
+        sleep_fn: Callable[[float], None] = time.sleep,
+        refresh_dialog_fn: Callable[[], Any | None] | None = None,
+    ) -> None:
+        hotkey_fn("alt", "n")
+        sleep_fn(0.2)
+        filename_input = self._find_focused_dialog_edit(dialog) or self._find_dialog_filename_input(dialog)
+        if filename_input is None:
+            raise RuntimeError("Could not locate the filename input after Alt+N")
+        if not self._set_edit_text_direct(filename_input, value=filename, sleep_fn=sleep_fn):
+            self._fill_save_dialog_input(filename_input, value=filename, sleep_fn=sleep_fn)
+
+        hotkey_fn("alt", "d")
+        sleep_fn(0.2)
+        address_input = self._find_focused_dialog_edit(dialog) or self._find_dialog_address_bar_input(dialog)
+        if address_input is None:
+            raise RuntimeError("Could not locate the address bar input after Alt+D")
+        directory_text = str(directory.resolve())
+        if not self._set_edit_text_direct(address_input, value=directory_text, sleep_fn=sleep_fn):
+            self._fill_save_dialog_input(address_input, value=directory_text, sleep_fn=sleep_fn)
+
+        press_fn("enter")
+        sleep_fn(1.2)
+
+        refreshed_dialog = refresh_dialog_fn() if refresh_dialog_fn is not None else dialog
+        if refreshed_dialog is None:
+            refreshed_dialog = dialog
+
+        hotkey_fn("alt", "s")
+        sleep_fn(1.5)
+
     def find_image_items(self) -> dict[str, Any]:
         try:
             ctx = self._get_wechat_window()
@@ -463,13 +620,11 @@ class WeChatDesktopAdapter:
     def download_image(self, image_info: dict[str, Any], filename: str | None = None) -> dict[str, Any]:
         try:
             import pyautogui
-            from pywinauto import Application
         except ImportError as exc:
             return {"success": False, "error": f"Required module not available: {exc}"}
 
         try:
-            ctx = self._get_wechat_window()
-            hwnd = ctx["hwnd"]
+            self._get_wechat_window()
         except RuntimeError as exc:
             return {"success": False, "error": str(exc)}
 
@@ -484,57 +639,24 @@ class WeChatDesktopAdapter:
             pyautogui.rightClick(image_info["click_x"], image_info["click_y"])
             time.sleep(1)
             self._select_save_as_by_keyboard(press_fn=pyautogui.press)
-
-            app = Application(backend="uia").connect(handle=hwnd)
-            window = app.window(handle=hwnd)
-
-            file_input = None
-            for ctrl in window.descendants():
-                try:
-                    if ctrl.friendly_class_name() == "Edit" and ctrl.is_visible():
-                        rect = ctrl.rectangle()
-                        if rect.top > 300:
-                            file_input = ctrl
-                            break
-                except Exception:
-                    pass
-
-            if not file_input:
+            dialog = self._locate_save_dialog(timeout_seconds=3.0)
+            if dialog is None:
                 pyautogui.press("escape")
-                return {"success": False, "error": "File name input not found"}
+                return {"success": False, "error": "Save dialog not found"}
 
-            file_input.set_text("")
-            time.sleep(0.2)
-            file_input.set_text(filename)
-            time.sleep(0.3)
+            self._prepare_save_dialog_destination(
+                dialog,
+                filename=filename,
+                directory=full_path.parent,
+                hotkey_fn=pyautogui.hotkey,
+                press_fn=pyautogui.press,
+                refresh_dialog_fn=lambda: self._locate_save_dialog(timeout_seconds=1.0),
+            )
 
-            save_button = None
-            for ctrl in window.descendants():
-                try:
-                    if ctrl.friendly_class_name() == "Button" and "保存" in ctrl.window_text() and ctrl.is_visible():
-                        save_button = ctrl
-                        break
-                except Exception:
-                    pass
-
-            if save_button:
-                save_button.click_input()
-            else:
-                file_input.type_keys("{ENTER}")
-
-            time.sleep(1.5)
-
-            app = Application(backend="uia").connect(handle=hwnd)
-            window = app.window(handle=hwnd)
-            for ctrl in window.descendants():
-                try:
-                    if ctrl.friendly_class_name() == "Button" and ctrl.is_visible():
-                        if ctrl.window_text() in ("是(Y)", "是"):
-                            ctrl.click_input()
-                            time.sleep(0.5)
-                            break
-                except Exception:
-                    pass
+            confirm_dialog = self._locate_save_dialog(timeout_seconds=1.0)
+            if confirm_dialog is not None:
+                if self._click_dialog_button(confirm_dialog, labels=("是(Y)", "是")):
+                    time.sleep(0.5)
 
             if full_path.exists():
                 return {
