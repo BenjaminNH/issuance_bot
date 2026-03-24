@@ -28,6 +28,7 @@ class AppSettings(BaseSettings):
     gmail_token_path: Path | None = None
     gmail_poll_seconds: int = 45
     gmail_search_query: str = "in:anywhere newer_than:7d"
+    gmail_sync_state_path: Path | None = None
 
     ocr_provider: str = "tencent_ocr"
     ocr_concurrency: int = 2
@@ -64,6 +65,10 @@ class AppSettings(BaseSettings):
     @property
     def resolved_mail_dir(self) -> Path:
         return (self.resolved_app_data_dir / "mail").resolve()
+
+    @property
+    def resolved_gmail_sync_state_path(self) -> Path:
+        return (self.gmail_sync_state_path or (self.resolved_mail_dir / "gmail-sync-state.json")).resolve()
 
     @property
     def resolved_browser_dir(self) -> Path:
@@ -107,6 +112,7 @@ class AppSettings(BaseSettings):
             "gmail_token_path": str(self.gmail_token_path) if self.gmail_token_path else None,
             "gmail_poll_seconds": self.gmail_poll_seconds,
             "gmail_search_query": self.gmail_search_query,
+            "gmail_sync_state_path": str(self.resolved_gmail_sync_state_path),
             "ocr_provider": self.ocr_provider,
             "vision_fallback_provider": self.vision_fallback_provider,
             "llm_provider": self.llm_provider,

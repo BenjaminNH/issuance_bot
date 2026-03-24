@@ -85,6 +85,7 @@
 5. 图片理解采用“证照 OCR 主链路 + VLM 兜底”。
 6. LLM 不按单条消息触发，而按“候选窗口”触发。
 7. `sender_name` 当前只能按 best-effort 处理，不能作为主流程依赖。
+8. Gmail OAuth 与 mailbox adapter 已迁入 `src/issuance_bot/adapters/mail/gmail/`，mail worker 已落在 `src/issuance_bot/app/workers/mail_worker.py`。
 
 ## 6. 关于微信 sender 字段
 
@@ -133,6 +134,7 @@
 2. `var/`
 3. `.env`、token、client secret
 4. 常见虚拟环境目录
+5. Gmail token、OAuth client secret 等敏感文件
 
 注意：
 
@@ -159,6 +161,17 @@
 4. 落 `InboundEvent / media_asset / ocr_result / intent_run / issuance_case`
 5. 实现 `channel_worker / ocr_worker / case_orchestrator / mail_worker`
 6. 最后再做首个保险网站 adapter
+
+当前进度：
+
+1. `src/` 骨架、配置、日志、SQLite 已完成
+2. `wechat_desktop` adapter 已迁移并完成真实会话验证
+3. `gmail` adapter、OAuth bootstrap、mail worker 已迁移并通过单元测试
+
+Gmail 初始化入口：
+
+1. 模块方式：`python -m issuance_bot.tools.gmail_oauth_bootstrap --help`
+2. 安装脚本方式：`issuance-bot-gmail-oauth-bootstrap --help`
 
 ## 11. 风险提醒
 

@@ -29,6 +29,7 @@ dev = [
 
 [project.scripts]
 issuance-bot = "issuance_bot.cli:main"
+issuance-bot-gmail-oauth-bootstrap = "issuance_bot.tools.gmail_oauth_bootstrap:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
