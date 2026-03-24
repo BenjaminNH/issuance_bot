@@ -86,6 +86,8 @@
 6. LLM 不按单条消息触发，而按“候选窗口”触发。
 7. `sender_name` 当前只能按 best-effort 处理，不能作为主流程依赖。
 8. Gmail OAuth 与 mailbox adapter 已迁入 `src/issuance_bot/adapters/mail/gmail/`，mail worker 已落在 `src/issuance_bot/app/workers/mail_worker.py`。
+9. 微信图片保存链路已经完成真实验证，当前稳定方案是：右键图片 -> 键盘选择 `另存为` -> 文件名框写入目标文件名 -> `Alt + D` 写入目标目录 -> 回车进入目录 -> `Alt + S` 保存。
+10. 微信图片现在可以直接保存到项目运行目录，不再把“先落桌面再搬运”作为主路径。
 
 ## 6. 关于微信 sender 字段
 
@@ -104,6 +106,7 @@
 相关临时探测工具与输出在：
 
 - `.tmp/wechat_probe/`
+- `.tmp/wechat_save_probe/`
 
 该目录仅用于临时探索，不属于正式代码。
 
