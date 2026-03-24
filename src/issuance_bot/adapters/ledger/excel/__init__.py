@@ -1,0 +1,1 @@
+"""Excel ledger adapter placeholder."""

@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AppSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=None,
+        env_prefix="ISSUANCE_BOT_",
+        extra="ignore",
+    )
+
+    app_env: str = "development"
+    app_data_dir: Path = Path("var")
+    sqlite_path: Path | None = None
+    log_level: str = "INFO"
+
+    wechat_window_title: str = "微信"
+    wechat_poll_seconds: int = 10
+    wechat_download_dir: Path | None = None
+    wechat_screenshot_dir: Path | None = None
+
+    gmail_mailbox_address: str | None = None
+    gmail_client_secret_path: Path | None = None
+    gmail_token_path: Path | None = None
+    gmail_poll_seconds: int = 45
+    gmail_search_query: str = "in:anywhere newer_than:7d"
+
+    ocr_provider: str = "tencent_ocr"
+    ocr_concurrency: int = 2
+    vision_fallback_provider: str = "disabled"
+    vision_fallback_model: str | None = None
+    llm_provider: str = "disabled"
+    llm_model: str | None = None
+
+    bpic_browser_profile_dir: Path | None = None
+    bpic_storage_state_path: Path | None = None
+    bpic_base_url: str | None = None
+    bpic_bootstrap_url: str | None = None
+
+    sqlite_echo: bool = Field(default=False, exclude=True)
+
+    @property
+    def resolved_app_data_dir(self) -> Path:
+        return self.app_data_dir.resolve()
+
+    @property
+    def resolved_sqlite_path(self) -> Path:
+        if self.sqlite_path is not None:
+            return self.sqlite_path.resolve()
+        return (self.resolved_app_data_dir / "db" / "issuance_bot.db").resolve()
+
+    @property
+    def resolved_wechat_download_dir(self) -> Path:
+        return (self.wechat_download_dir or (self.resolved_app_data_dir / "channel" / "downloads")).resolve()
+
+    @property
+    def resolved_wechat_screenshot_dir(self) -> Path:
+        return (self.wechat_screenshot_dir or (self.resolved_app_data_dir / "channel" / "screenshots")).resolve()
+
+    @property
+    def resolved_mail_dir(self) -> Path:
+        return (self.resolved_app_data_dir / "mail").resolve()
+
+    @property
+    def resolved_browser_dir(self) -> Path:
+        return (self.resolved_app_data_dir / "browser").resolve()
+
+    @property
+    def resolved_diagnostics_dir(self) -> Path:
+        return (self.resolved_app_data_dir / "diagnostics").resolve()
+
+    @property
+    def resolved_cases_dir(self) -> Path:
+        return (self.resolved_app_data_dir / "cases").resolve()
+
+    def runtime_directories(self) -> list[Path]:
+        return [
+            self.resolved_sqlite_path.parent,
+            self.resolved_wechat_download_dir,
+            self.resolved_wechat_screenshot_dir,
+            self.resolved_mail_dir,
+            self.resolved_browser_dir,
+            self.resolved_diagnostics_dir,
+            self.resolved_cases_dir,
+        ]
+
+    def ensure_runtime_directories(self) -> None:
+        for path in self.runtime_directories():
+            path.mkdir(parents=True, exist_ok=True)
+
+    def summary(self) -> dict[str, object]:
+        return {
+            "app_env": self.app_env,
+            "app_data_dir": str(self.resolved_app_data_dir),
+            "sqlite_path": str(self.resolved_sqlite_path),
+            "log_level": self.log_level,
+            "wechat_window_title": self.wechat_window_title,
+            "wechat_poll_seconds": self.wechat_poll_seconds,
+            "wechat_download_dir": str(self.resolved_wechat_download_dir),
+            "wechat_screenshot_dir": str(self.resolved_wechat_screenshot_dir),
+            "gmail_mailbox_address": self.gmail_mailbox_address,
+            "gmail_client_secret_path": str(self.gmail_client_secret_path) if self.gmail_client_secret_path else None,
+            "gmail_token_path": str(self.gmail_token_path) if self.gmail_token_path else None,
+            "gmail_poll_seconds": self.gmail_poll_seconds,
+            "gmail_search_query": self.gmail_search_query,
+            "ocr_provider": self.ocr_provider,
+            "vision_fallback_provider": self.vision_fallback_provider,
+            "llm_provider": self.llm_provider,
+        }
+
+
+def load_settings(*, env_file: Path | None = None) -> AppSettings:
+    if env_file is None:
+        return AppSettings()
+    return AppSettings(_env_file=env_file)

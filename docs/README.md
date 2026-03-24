@@ -1,0 +1,43 @@
+# Docs 索引
+
+本目录用于承载新项目 `issuance_bot` 的重建设计文档。
+
+## 阅读顺序
+
+1. `issuance-bot-v1-design.md`
+   - 主设计文档
+   - 包含背景、范围、调研结论、总体架构、状态机、模块设计、目录结构、测试与实施计划
+2. `architecture/adr-001-channel-entry-via-wechat-desktop-rpa.md`
+   - 为什么主消息入口采用个人微信桌面端 RPA
+3. `architecture/adr-002-mailbox-via-gmail-oauth.md`
+   - 为什么邮箱链路首期采用 Gmail OAuth
+4. `architecture/adr-003-architecture-as-modular-monolith.md`
+   - 为什么整体架构采用模块化单体
+5. `architecture/adr-004-rebuild-carrier-adapter-from-scratch.md`
+   - 为什么保险网站 adapter 从零重建，而不是继续演化旧实现
+6. `architecture/adr-005-store-all-inbound-events-in-sqlite.md`
+   - 为什么消息事件要全量落库，以及为什么媒体不入数据库
+7. `architecture/adr-006-ocr-first-vlm-fallback.md`
+   - 为什么证照理解走 OCR 主链路，而不是所有图片直接发给视觉模型
+
+## 当前结论
+
+V1 的推荐落地路线是：
+
+- 入口：个人微信桌面端 RPA
+- 邮箱：Gmail OAuth + Gmail API
+- 核心编排：本地模块化单体 + Case 状态机
+- 存储：SQLite 存元数据 + 文件系统存媒体
+- 图片理解：OCR 主链路 + VLM 兜底
+- 运营入口：本地 Web UI
+- 台账：数据库主源 + Excel 同步
+- 首个执行端：`bpic_motor` 保险网站 adapter
+
+## 后续建议
+
+编码前建议按以下顺序推进：
+
+1. 建立项目骨架与配置体系
+2. 迁移微信和 Gmail 两个可靠底座
+3. 落 `IssuanceCase` 状态机与 worker 主干
+4. 再实现首个保险网站 adapter

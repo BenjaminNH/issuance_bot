@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "issuance-bot"
+version = "0.1.0"
+description = "Local-first insurance issuance bot rebuilt from a clean foundation."
+readme = "docs/README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1.0",
+  "httpx>=0.28,<0.29",
+  "openpyxl>=3.1,<4.0",
+  "pillow>=11.0,<13.0",
+  "playwright>=1.55,<2.0",
+  "pyautogui>=0.9.54,<0.10",
+  "pydantic-settings>=2.7,<3.0",
+  "pywin32>=308",
+  "pywinauto>=0.6.8,<0.7.0",
+  "sqlmodel>=0.0.22,<0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3,<9.0",
+  "ruff>=0.11,<0.12",
+]
+
+[project.scripts]
+issuance-bot = "issuance_bot.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["issuance_bot*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

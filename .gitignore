@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Conda / local IDE state
+.idea/
+.vscode/
+
+# Local runtime data
+var/
+
+# Temporary exploration artifacts
+.tmp/
+
+# Environment / secrets
+.env
+.env.*
+*.token.json
+client_secret*.json
+
+# OS / editor noise
+Thumbs.db
+Desktop.ini
+
