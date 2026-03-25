@@ -98,6 +98,10 @@
    - 图片：`图片`
    - 动画表情：`动画表情`，但当前仍落在文本消息分支
    - 文件：多行文本 `文件` + 文件名 + `微信电脑版`
+12. 当前已明确 `IssuanceCase` 最小字段缺口规则：
+   - 必要材料：身份证（`id_card`）和行驶证（`vehicle_license`）
+   - 意外险金额默认 `200`，聊天明确出现 `100` 或 `200` 时覆盖默认值
+   - 交强险固定，不纳入字段缺口追踪
 
 ## 6. 关于微信 sender 字段
 
@@ -258,6 +262,7 @@ Pipeline 单次入口：
 2. 对已识别身份证等材料可创建最小 `IssuanceCase`
 3. 对已有 open case 的补资料消息会复用同一个 case
 4. 处理完成的 `InboundEvent` 会标记为 `processed_status=completed`
+5. `IssuanceCase` 字段缺口最小规则采用“身份证 + 行驶证”材料门槛，意外险金额默认 `200`，显式聊天金额可覆盖
 5. 已接入 `candidate_window` 与 OpenRouter LLM evaluator
 6. 当前候选触发中，“有效证照 OCR 命中”和“业务关键词命中”是并列信号
 7. 默认不会因为 LLM 失败而静默回退到规则版

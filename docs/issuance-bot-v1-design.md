@@ -619,6 +619,14 @@ class ChannelAdapter(Protocol):
 3. 若返回低置信度或非标准图片，再走 VLM
 4. 最终把 OCR/VLM 摘要与聊天文本一起送给 LLM
 
+当前已明确的 `IssuanceCase` 最小字段缺口规则：
+
+1. 最小必要材料：身份证（`id_card`）与行驶证（`vehicle_license`）。
+2. 意外险金额默认值为 `200`。
+3. 聊天文本若明确出现 `100` 或 `200`，覆盖默认值并记录为“显式聊天来源”。
+4. 交强险按固定规则处理，不纳入字段缺口追踪。
+5. `required_fields_ready` 的最小判定基于必要材料是否齐全；金额缺省由默认值补齐。
+
 ## 11.4 保险网站 Adapter 模块
 
 职责：
@@ -850,6 +858,11 @@ V1 可以非常简单：
   "customer_display_name": "某某车行客户",
   "intent_confidence": 0.94,
   "required_fields_ready": false,
+  "required_materials": ["id_card", "vehicle_license"],
+  "received_materials": ["id_card"],
+  "missing_materials": ["vehicle_license"],
+  "accident_insurance_amount": 200,
+  "accident_insurance_amount_source": "default",
   "payment_status": "unknown",
   "delivery_status": "pending"
 }

@@ -234,6 +234,11 @@
 - OpenRouter LLM evaluator 最小接入
 - LLM 失败时返回明确错误和 `fallback_preview`
 - 显式允许后才会回退到规则版
+- `IssuanceCase` 字段缺口最小规则已明确：
+  - 必要材料：`id_card`（身份证）、`vehicle_license`（行驶证）
+  - 意外险金额默认值：`200`
+  - 聊天文本若明确出现 `100` 或 `200`，覆盖默认值并记录为显式来源
+  - 交强险按固定规则处理，不进入字段缺口追踪
 - Intent 单次入口：
   - `issuance-bot intent-sync-once --limit-sessions 10 --window-size 20`
 
@@ -252,7 +257,7 @@
 ## 6. 当前尚未完成部分
 
 1. `IntentRun` 从最小规则版升级到更完整的“候选窗口 + LLM”版
-2. `IssuanceCase` 更完整的字段缺口判断与状态推进
+2. `IssuanceCase` 更完整的字段缺口判断与状态推进（当前已完成最小材料与意外险金额规则）
 3. OCR 失败后的 VLM 兜底
 4. 保险网站 adapter 正式实现
 5. Gmail 与 Case 的正式关联
