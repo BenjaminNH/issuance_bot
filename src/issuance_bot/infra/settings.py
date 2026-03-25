@@ -41,6 +41,9 @@ class AppSettings(BaseSettings):
     vision_fallback_model: str | None = None
     llm_provider: str = "disabled"
     llm_model: str | None = None
+    openrouter_api_key: str | None = None
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_extra_headers: dict[str, str] | None = None
 
     bpic_browser_profile_dir: Path | None = None
     bpic_storage_state_path: Path | None = None
@@ -131,6 +134,9 @@ class AppSettings(BaseSettings):
             "tencent_ocr_endpoint": self.tencent_ocr_endpoint,
             "vision_fallback_provider": self.vision_fallback_provider,
             "llm_provider": self.llm_provider,
+            "llm_model": self.llm_model,
+            "openrouter_base_url": self.openrouter_base_url,
+            "openrouter_api_key_configured": bool(self.openrouter_api_key),
         }
 
 

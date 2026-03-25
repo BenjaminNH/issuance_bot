@@ -10,6 +10,7 @@ from sqlmodel import Session
 from issuance_bot.domain.enums import CaseStatus, IntentType
 from issuance_bot.infra.db.models import InboundEvent, OcrResult
 from issuance_bot.infra.db.repositories import IntentRepository
+from issuance_bot.services.candidate_window import CandidateWindow, CandidateWindowBuilder
 
 ISSUANCE_KEYWORDS = (
     "出单",
@@ -61,31 +62,43 @@ class IntentDecision:
     intent: IntentType
     confidence: float
     trigger_reason: str
+    customer_display_name: str | None = None
 
 
 @dataclass(slots=True)
 class IntentRuleEngine:
     db_session: Session
     repository: IntentRepository = field(init=False)
+    candidate_builder: CandidateWindowBuilder = field(init=False)
+    llm_evaluator: Any | None = None
+    allow_rule_fallback_on_llm_error: bool = False
 
     def __post_init__(self) -> None:
         self.repository = IntentRepository(self.db_session)
+        self.candidate_builder = CandidateWindowBuilder(self.db_session)
 
     def process_session(self, *, session_id: str, window_size: int) -> dict[str, object]:
-        events = self.repository.list_pending_events_for_session(session_id=session_id, limit=window_size)
-        if not events:
+        window = self.candidate_builder.build_for_session(session_id=session_id, window_size=window_size)
+        if window is None:
             return {"status": "noop", "session_id": session_id, "intent": IntentType.UNKNOWN.value}
 
-        event_ids = [event.id for event in events]
-        ocr_results_map = self.repository.list_ocr_results_by_event_ids(event_ids=event_ids)
-        ocr_results = [result for items in ocr_results_map.values() for result in items]
-        open_case = self.repository.find_open_case_for_session(session_id=session_id)
-
-        decision = self._decide_intent(events=events, ocr_results=ocr_results, has_open_case=open_case is not None)
-        customer_display_name = _extract_customer_name(ocr_results)
-        window_start = events[0].captured_at
-        window_end = events[-1].captured_at
-        prompt_excerpt = "\n".join(_collect_texts(events))[:800] or None
+        event_ids = [event.id for event in window.events]
+        ocr_results = window.ocr_results
+        open_case = window.open_case
+        decision, llm_failure = self._evaluate_window(window)
+        if llm_failure is not None and decision is None:
+            return {
+                "status": "llm_confirmation_required",
+                "session_id": session_id,
+                "intent": IntentType.UNKNOWN.value,
+                "trigger_reasons": window.trigger_reasons,
+                "llm_error": llm_failure["error"],
+                "fallback_preview": llm_failure["fallback_preview"],
+            }
+        customer_display_name = decision.customer_display_name or _extract_customer_name(ocr_results)
+        window_start = window.events[0].captured_at
+        window_end = window.events[-1].captured_at
+        prompt_excerpt = window.prompt_excerpt
 
         case_id: str | None = None
         if decision.intent == IntentType.NEW_ISSUANCE_REQUEST:
@@ -128,12 +141,46 @@ class IntentRuleEngine:
         self.repository.mark_events_processed(event_ids=event_ids)
         self.db_session.commit()
         return {
-            "status": "processed",
+            "status": "processed_with_rule_fallback" if llm_failure is not None else "processed",
             "session_id": session_id,
             "intent": decision.intent.value,
             "case_id": case_id,
             "processed_event_count": len(event_ids),
+            "llm_error": llm_failure["error"] if llm_failure is not None else None,
         }
+
+    def _evaluate_window(self, window: CandidateWindow) -> tuple[IntentDecision | None, dict[str, object] | None]:
+        rule_decision = self._decide_intent(
+            events=window.events,
+            ocr_results=window.ocr_results,
+            has_open_case=window.has_open_case,
+        )
+        if self.llm_evaluator is not None and window.should_use_llm:
+            try:
+                llm_decision = self.llm_evaluator.evaluate(window)
+            except Exception as exc:
+                llm_failure = {
+                    "error": str(exc),
+                    "fallback_preview": {
+                        "intent": rule_decision.intent.value,
+                        "confidence": rule_decision.confidence,
+                        "trigger_reason": rule_decision.trigger_reason,
+                    },
+                }
+                if not self.allow_rule_fallback_on_llm_error:
+                    return None, llm_failure
+                return rule_decision, llm_failure
+            else:
+                return (
+                    IntentDecision(
+                    intent=llm_decision.intent,
+                    confidence=llm_decision.confidence,
+                    trigger_reason=llm_decision.trigger_reason,
+                    customer_display_name=llm_decision.customer_display_name,
+                    ),
+                    None,
+                )
+        return rule_decision, None
 
     def _decide_intent(
         self,

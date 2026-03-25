@@ -51,8 +51,8 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
             return {"status": "completed"}
 
     class _FakeIntentWorker:
-        def __init__(self, *, db_session: object) -> None:
-            captured["intent_db_session"] = db_session
+        def __init__(self, **kwargs: object) -> None:
+            captured["intent_worker_kwargs"] = kwargs
 
         def run_once(self, *, limit_sessions: int, window_size: int) -> dict[str, object]:
             captured["limit_sessions"] = limit_sessions
@@ -111,5 +111,6 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
     payload = json.loads(capsys.readouterr().out)
     assert exit_code == 0
     assert context.initialized is True
+    assert captured["intent_worker_kwargs"]["db_session"] == "db-session"
     assert captured["pipeline_args"] == {"ocr_limit": 6, "limit_sessions": 5, "window_size": 15}
     assert payload["status"] == "completed"

@@ -132,3 +132,103 @@ def test_intent_rule_engine_marks_casual_chat_without_creating_case(tmp_path: Pa
     assert cases == []
     assert inbound_event is not None
     assert inbound_event.processed_status == ProcessingStatus.COMPLETED
+
+
+class _ExplodingEvaluator:
+    def evaluate(self, window: object) -> object:
+        raise RuntimeError("openrouter timeout")
+
+
+def test_intent_rule_engine_requires_confirmation_before_rule_fallback(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            InboundEvent(
+                id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                message_type="image",
+                fingerprint="fp-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "image", "title": "图片", "window_index": 0},
+            )
+        )
+        session.add(
+            MediaAsset(
+                id="media-1",
+                event_id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                file_path="var/channel/downloads/id-card.jpg",
+                media_hash="hash-1",
+                ocr_status=OcrStatus.COMPLETED,
+                doc_type="id_card",
+            )
+        )
+        session.add(
+            OcrResult(
+                id="ocr-1",
+                media_id="media-1",
+                provider="tencent_ocr",
+                doc_type="id_card",
+                fields_json={"Name": "刘湘林"},
+            )
+        )
+        session.commit()
+
+        engine = IntentRuleEngine(session, llm_evaluator=_ExplodingEvaluator())
+        summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
+
+        intent_runs = list(session.exec(select(IntentRun)))
+        inbound_event = session.get(InboundEvent, "evt-img-1")
+
+    assert summary["status"] == "llm_confirmation_required"
+    assert summary["fallback_preview"]["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value
+    assert "openrouter timeout" in summary["llm_error"]
+    assert intent_runs == []
+    assert inbound_event is not None
+    assert inbound_event.processed_status == ProcessingStatus.PENDING
+
+
+def test_intent_rule_engine_can_fallback_to_rules_after_explicit_confirmation(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            InboundEvent(
+                id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                message_type="image",
+                fingerprint="fp-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "image", "title": "图片", "window_index": 0},
+            )
+        )
+        session.add(
+            MediaAsset(
+                id="media-1",
+                event_id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                file_path="var/channel/downloads/id-card.jpg",
+                media_hash="hash-1",
+                ocr_status=OcrStatus.COMPLETED,
+                doc_type="id_card",
+            )
+        )
+        session.add(
+            OcrResult(
+                id="ocr-1",
+                media_id="media-1",
+                provider="tencent_ocr",
+                doc_type="id_card",
+                fields_json={"Name": "刘湘林"},
+            )
+        )
+        session.commit()
+
+        engine = IntentRuleEngine(
+            session,
+            llm_evaluator=_ExplodingEvaluator(),
+            allow_rule_fallback_on_llm_error=True,
+        )
+        summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
+
+    assert summary["status"] == "processed_with_rule_fallback"
+    assert summary["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value

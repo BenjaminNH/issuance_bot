@@ -7,7 +7,7 @@ from pathlib import Path
 from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
 from issuance_bot.app.bootstrap import build_app_context
 from issuance_bot.app.workers.channel_ingest_worker import ChannelIngestWorker
-from issuance_bot.app.workers.intent_worker import IntentWorker
+from issuance_bot.app.workers.intent_worker import IntentWorker, build_llm_evaluator, llm_requirements
 from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider, ocr_requirements
 from issuance_bot.app.workers.pipeline_worker import PipelineWorker
 from issuance_bot.infra.db.session import session_scope
@@ -75,6 +75,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=20,
         help="Maximum number of pending events to consider per session.",
     )
+    intent_sync_parser.add_argument(
+        "--allow-rule-fallback",
+        action="store_true",
+        help="Allow rule-based fallback immediately if LLM evaluation fails.",
+    )
 
     pipeline_sync_parser = subparsers.add_parser(
         "pipeline-sync-once",
@@ -108,6 +113,11 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=20,
         help="Maximum number of pending events to consider per session.",
+    )
+    pipeline_sync_parser.add_argument(
+        "--allow-rule-fallback",
+        action="store_true",
+        help="Allow rule-based fallback immediately if LLM evaluation fails.",
     )
 
     return parser
@@ -181,8 +191,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "intent-sync-once":
         context = build_app_context(env_file=env_file)
         context.initialize_storage()
+        llm_evaluator = None
+        if not llm_requirements(context.settings):
+            llm_evaluator = build_llm_evaluator(context.settings)
         with session_scope(context.engine) as db_session:
-            worker = IntentWorker(db_session=db_session)
+            worker = IntentWorker(
+                db_session=db_session,
+                llm_evaluator=llm_evaluator,
+                allow_rule_fallback_on_llm_error=bool(args.allow_rule_fallback),
+            )
             result = worker.run_once(
                 limit_sessions=int(args.limit_sessions),
                 window_size=int(args.window_size),
@@ -213,10 +230,17 @@ def main(argv: list[str] | None = None) -> int:
                     provider=provider,
                     raw_result_dir=context.settings.resolved_ocr_result_dir,
                 )
+            llm_evaluator = None
+            if not llm_requirements(context.settings):
+                llm_evaluator = build_llm_evaluator(context.settings)
             worker = PipelineWorker(
                 channel_worker=channel_worker,
                 ocr_worker=configured_ocr_worker,
-                intent_worker=IntentWorker(db_session=db_session),
+                intent_worker=IntentWorker(
+                    db_session=db_session,
+                    llm_evaluator=llm_evaluator,
+                    allow_rule_fallback_on_llm_error=bool(args.allow_rule_fallback),
+                ),
             )
             result = worker.run_once(
                 ocr_limit=int(args.ocr_limit),
