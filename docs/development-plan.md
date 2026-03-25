@@ -127,9 +127,12 @@
 
 ### 4.5 业务编排层
 
-当前状态：
+位置：
 
-- 尚未正式落地
+- `src/issuance_bot/infra/db/repositories/intent_repository.py`
+- `src/issuance_bot/services/intent_rule_engine.py`
+- `src/issuance_bot/app/workers/intent_worker.py`
+- `src/issuance_bot/app/workers/pipeline_worker.py`
 
 后续会承接：
 
@@ -138,6 +141,12 @@
 - case 聚合
 - 材料补充归并
 - 支付、保单、回传流程
+
+当前已落地的最小能力：
+
+- 规则驱动的 `IntentRun`
+- 最小 `IssuanceCase` 创建 / 复用
+- 单进程一次执行 pipeline：`channel_ingest -> ocr -> intent`
 
 ## 5. 当前已完成部分
 
@@ -197,29 +206,57 @@
 - 腾讯云 OCR adapter 最小骨架
 - `MediaAsset -> OcrResult` 最小闭环
 - 单条失败不阻断整批
+- 已完成真实腾讯云联调
+- 已完成身份证图片真实识别验证
 - OCR 单次入口：
   - `issuance-bot ocr-sync-once --limit 10`
 
+### 5.7 意图与 Case 最小骨架
+
+已完成：
+
+- `IntentRun` 最小入库链路
+- `IssuanceCase` 最小创建 / 复用规则
+- 规则驱动意图分类：
+  - `new_issuance_request`
+  - `supplementary_material`
+  - `casual_chat`
+- Intent 单次入口：
+  - `issuance-bot intent-sync-once --limit-sessions 10 --window-size 20`
+
+### 5.8 单进程最小 Pipeline
+
+已完成：
+
+- 正式 `pipeline_worker`
+- 一次执行串联：
+  - `channel-sync-once`
+  - `ocr-sync-once`
+  - `intent-sync-once`
+- Pipeline 单次入口：
+  - `issuance-bot pipeline-sync-once --session testbot`
+
 ## 6. 当前尚未完成部分
 
-1. `IntentRun` 真正落地与候选窗口触发
-2. `IssuanceCase` 聚合逻辑
+1. `IntentRun` 从纯规则升级到“规则 + LLM 候选窗口”
+2. `IssuanceCase` 更完整的字段缺口判断与状态推进
 3. OCR 失败后的 VLM 兜底
 4. 保险网站 adapter 正式实现
 5. Gmail 与 Case 的正式关联
-6. Web UI
-7. Excel 台账
+6. 保单附件解析、解压、回传闭环
+7. Web UI
+8. Excel 台账
 
 ## 7. 当前建议的下一步顺序
 
 建议按以下顺序继续：
 
-1. 落 `intent_run`
-2. 落最小 `IssuanceCase` 聚合
-3. 把“消息 + OCR 结果”正式接进意图判断链
-4. 再开始第一个保险网站 adapter
-5. 然后补 Gmail 到 Case 的闭环
-6. 最后再做 Web UI 与台账
+1. 把 `intent_run` 从规则版升级为“候选窗口 + LLM”版
+2. 扩充 `IssuanceCase` 所需字段缺口判断
+3. 开始第一个保险网站 adapter
+4. 然后补 Gmail 到 Case 的闭环
+5. 再补保单附件处理与回传
+6. 最后做 Web UI 与台账
 
 ## 8. 当前命令入口
 
@@ -236,7 +273,15 @@
 
 - `issuance-bot ocr-sync-once --limit 10`
 
-### 8.4 Gmail
+### 8.4 Intent
+
+- `issuance-bot intent-sync-once --limit-sessions 10 --window-size 20`
+
+### 8.5 Pipeline
+
+- `issuance-bot pipeline-sync-once --session testbot`
+
+### 8.6 Gmail
 
 - `issuance-bot-gmail-oauth-bootstrap --help`
 
@@ -255,5 +300,5 @@
 1. 先不要再回头改微信 adapter 的职责边界
 2. 默认把微信 adapter 视为“驱动层”
 3. 默认把监听、事件、OCR 视为独立可复用底座
-4. 后续优先往 `intent_run + IssuanceCase` 推进
+4. 当前已经有单进程最小 pipeline，可优先在这条主线上继续扩保险业务编排
 5. 若要改当前分层，先对照主设计文档确认是不是破坏了“可复用微信监听底座”这个目标

@@ -184,6 +184,8 @@
 4. 微信监听底座已正式落入 `services/channel_listener.py` 与 `app/workers/channel_worker.py`
 5. 微信单次同步入口已可把新消息正式写入 `ChatSession / InboundEvent / MediaAsset`
 6. OCR 最小主链路已正式落入 `MediaAsset -> OcrResult / MediaAsset.ocr_status`
+7. `IntentRun + IssuanceCase` 最小骨架已落地
+8. 单进程 `pipeline_worker` 已可串联 `channel_ingest -> ocr -> intent`
 
 Gmail 初始化入口：
 
@@ -199,6 +201,16 @@ OCR 单次同步入口：
 
 1. 模块方式：`python -m issuance_bot.cli ocr-sync-once --limit 10`
 2. 安装脚本方式：`issuance-bot ocr-sync-once --limit 10`
+
+Intent 单次同步入口：
+
+1. 模块方式：`python -m issuance_bot.cli intent-sync-once --limit-sessions 10 --window-size 20`
+2. 安装脚本方式：`issuance-bot intent-sync-once --limit-sessions 10 --window-size 20`
+
+Pipeline 单次入口：
+
+1. 模块方式：`python -m issuance_bot.cli pipeline-sync-once --session testbot`
+2. 安装脚本方式：`issuance-bot pipeline-sync-once --session testbot`
 
 当前事件层最小闭环文件：
 
@@ -229,6 +241,24 @@ OCR 单次同步入口：
 4. 原始 OCR 响应会落到 `var/channel/ocr/`
 5. OCR 成功后会写 `OcrResult`，并回写 `MediaAsset.ocr_status=completed` 与 `doc_type`
 6. 若 OCR 失败，会把 `MediaAsset.ocr_status` 标记为 `failed`
+
+当前 intent / case 最小闭环文件：
+
+1. `src/issuance_bot/infra/db/repositories/intent_repository.py`
+2. `src/issuance_bot/services/intent_rule_engine.py`
+3. `src/issuance_bot/app/workers/intent_worker.py`
+4. `src/issuance_bot/app/workers/pipeline_worker.py`
+
+当前 intent / case 已验证行为：
+
+1. 规则引擎当前支持：
+   - `new_issuance_request`
+   - `supplementary_material`
+   - `casual_chat`
+2. 对已识别身份证等材料可创建最小 `IssuanceCase`
+3. 对已有 open case 的补资料消息会复用同一个 case
+4. 处理完成的 `InboundEvent` 会标记为 `processed_status=completed`
+5. `pipeline-sync-once` 可在单进程内串联微信同步、OCR 和意图处理
 
 ## 11. 风险提醒
 

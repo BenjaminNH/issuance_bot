@@ -44,3 +44,8 @@ V1 的推荐落地路线是：
 2. 迁移微信和 Gmail 两个可靠底座
 3. 落 `IssuanceCase` 状态机与 worker 主干
 4. 再实现首个保险网站 adapter
+
+当前代码已经前进到：
+
+- 微信 -> 事件 -> OCR -> Intent/Case 的最小单进程 pipeline
+- 下一阶段重点不再是底座迁移，而是保险业务编排与首个 carrier adapter
