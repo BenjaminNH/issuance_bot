@@ -8,6 +8,7 @@ from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
 from issuance_bot.app.bootstrap import build_app_context
 from issuance_bot.app.workers.channel_ingest_worker import ChannelIngestWorker
 from issuance_bot.app.workers.intent_worker import IntentWorker, build_llm_evaluator, llm_requirements
+from issuance_bot.app.workers.mail_ingest_worker import MailIngestWorker
 from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider, ocr_requirements
 from issuance_bot.app.workers.pipeline_worker import PipelineWorker
 from issuance_bot.infra.db.session import session_scope
@@ -57,6 +58,17 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=10,
         help="Maximum number of pending media assets to process in one run.",
+    )
+
+    mail_sync_parser = subparsers.add_parser(
+        "mail-sync-once",
+        help="Poll Gmail once and persist new mail metadata plus attachments into SQLite.",
+    )
+    mail_sync_parser.add_argument(
+        "--max-results",
+        type=int,
+        default=25,
+        help="Maximum number of Gmail messages to request in one polling pass.",
     )
 
     intent_sync_parser = subparsers.add_parser(
@@ -185,6 +197,18 @@ def main(argv: list[str] | None = None) -> int:
                 raw_result_dir=context.settings.resolved_ocr_result_dir,
             )
             result = worker.run_once(limit=int(args.limit))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "mail-sync-once":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        with session_scope(context.engine) as db_session:
+            worker = MailIngestWorker(
+                db_session=db_session,
+                settings=context.settings,
+            )
+            result = worker.run_once(max_results=int(args.max_results))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 

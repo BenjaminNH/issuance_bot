@@ -57,6 +57,37 @@ class OcrResult(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+class MailMessage(SQLModel, table=True):
+    id: str = Field(primary_key=True, max_length=128)
+    thread_id: str | None = Field(default=None, index=True)
+    case_id: str | None = Field(default=None, index=True, foreign_key="issuancecase.id")
+    subject: str | None = None
+    sender_address: str | None = None
+    recipient_address: str | None = None
+    snippet: str | None = Field(default=None, sa_column=Column(Text))
+    message_dir: str
+    raw_message_path: str
+    body_text_path: str | None = None
+    received_at: datetime | None = Field(default=None, index=True)
+    attachment_count: int = 0
+    processed_status: ProcessingStatus = Field(default=ProcessingStatus.PENDING, index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class MailAttachment(SQLModel, table=True):
+    id: str = Field(primary_key=True, max_length=128)
+    message_id: str = Field(index=True, foreign_key="mailmessage.id")
+    case_id: str | None = Field(default=None, index=True, foreign_key="issuancecase.id")
+    filename: str
+    file_path: str
+    mime_type: str | None = None
+    size_bytes: int = 0
+    processed_status: ProcessingStatus = Field(default=ProcessingStatus.PENDING, index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
 class IntentRun(SQLModel, table=True):
     id: str = Field(primary_key=True, max_length=128)
     session_id: str = Field(index=True, foreign_key="chatsession.id")
