@@ -5,23 +5,7 @@ from typing import Any
 
 from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
 from issuance_bot.infra.db.repositories import IntentRepository
-
-
-KEYWORD_SIGNALS = (
-    "出单",
-    "报价",
-    "续保",
-    "交强",
-    "商业险",
-    "车船税",
-    "保单",
-    "邮箱",
-    "身份证",
-    "行驶证",
-    "驾驶证",
-)
-
-DOCUMENT_SIGNALS = {"id_card", "vehicle_license", "driver_license"}
+from issuance_bot.services.product_line_rules import DEFAULT_DOCUMENT_SIGNALS, DEFAULT_ISSUANCE_KEYWORDS
 
 
 @dataclass(slots=True)
@@ -53,8 +37,16 @@ class CandidateWindow:
 
 
 class CandidateWindowBuilder:
-    def __init__(self, db_session: Any) -> None:
+    def __init__(
+        self,
+        db_session: Any,
+        *,
+        keyword_signals: tuple[str, ...] = DEFAULT_ISSUANCE_KEYWORDS,
+        document_signals: frozenset[str] = DEFAULT_DOCUMENT_SIGNALS,
+    ) -> None:
         self.repository = IntentRepository(db_session)
+        self.keyword_signals = keyword_signals
+        self.document_signals = document_signals
 
     def build_for_session(self, *, session_id: str, window_size: int) -> CandidateWindow | None:
         events = self.repository.list_pending_events_for_session(session_id=session_id, limit=window_size)
@@ -67,8 +59,8 @@ class CandidateWindowBuilder:
         recognized_doc_types = self._collect_doc_types(ocr_results_by_event)
 
         merged_text = "\n".join(text_fragments)
-        has_keyword_signal = any(keyword in merged_text for keyword in KEYWORD_SIGNALS)
-        has_document_signal = any(doc_type in DOCUMENT_SIGNALS for doc_type in recognized_doc_types)
+        has_keyword_signal = any(keyword in merged_text for keyword in self.keyword_signals)
+        has_document_signal = any(doc_type in self.document_signals for doc_type in recognized_doc_types)
         has_material_signal = any(event.message_type.value in {"image", "file"} for event in events)
         has_open_case = open_case is not None
 
@@ -114,7 +106,7 @@ class CandidateWindowBuilder:
         doc_types: list[str] = []
         for results in ocr_results_by_event.values():
             for result in results:
-                doc_type = str(result.doc_type or "").strip()
+                doc_type = str(result.doc_type or "").strip().lower()
                 if doc_type and doc_type not in doc_types:
                     doc_types.append(doc_type)
         return doc_types

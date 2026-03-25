@@ -64,3 +64,32 @@ def test_candidate_window_treats_document_signal_as_llm_candidate_without_keywor
     assert window.has_keyword_signal is False
     assert window.should_use_llm is True
     assert "document_signal" in window.trigger_reasons
+
+
+def test_candidate_window_can_use_custom_keyword_signals(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            InboundEvent(
+                id="evt-text-1",
+                session_id="wechat_desktop:testbot",
+                message_type="text",
+                text_preview="帮我办理",
+                fingerprint="fp-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "text", "title": "帮我办理", "window_index": 0},
+            )
+        )
+        session.commit()
+
+        window = CandidateWindowBuilder(
+            session,
+            keyword_signals=("办理",),
+        ).build_for_session(
+            session_id="wechat_desktop:testbot",
+            window_size=20,
+        )
+
+    assert window is not None
+    assert window.has_keyword_signal is True
+    assert window.should_use_llm is True

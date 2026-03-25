@@ -7,7 +7,7 @@ from typing import Any
 from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
 
 
-REQUIRED_MATERIALS = ["id_card", "vehicle_license"]
+DEFAULT_REQUIRED_MATERIALS = ("id_card", "vehicle_license")
 ACCIDENT_AMOUNT_PATTERNS = (
     re.compile(r"意外险[^\d]{0,8}(\d{2,4})"),
     re.compile(r"(\d{2,4})[^\d\n]{0,8}意外险"),
@@ -18,6 +18,7 @@ ACCIDENT_AMOUNT_PATTERNS = (
 class CaseRequirementsConfig:
     insurance_product_line: str = "motorcycle"
     default_accident_insurance_amount: int = 200
+    required_materials: tuple[str, ...] = DEFAULT_REQUIRED_MATERIALS
 
 
 @dataclass(slots=True)
@@ -50,7 +51,7 @@ class CaseRequirementsBuilder:
         required_materials = (
             list(existing_case.required_materials_json)
             if existing_case and existing_case.required_materials_json
-            else list(REQUIRED_MATERIALS)
+            else list(self.config.required_materials)
         )
         received_materials = (
             list(existing_case.received_materials_json)

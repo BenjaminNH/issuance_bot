@@ -13,22 +13,7 @@ from issuance_bot.infra.db.repositories import IntentRepository
 from issuance_bot.infra.settings import AppSettings
 from issuance_bot.services.candidate_window import CandidateWindow, CandidateWindowBuilder
 from issuance_bot.services.case_requirements import CaseRequirementsBuilder, CaseRequirementsConfig
-
-ISSUANCE_KEYWORDS = (
-    "出单",
-    "报价",
-    "续保",
-    "交强",
-    "商业险",
-    "车船税",
-    "保单",
-    "邮箱",
-    "身份证",
-    "行驶证",
-    "驾驶证",
-)
-SUPPLEMENTARY_KEYWORDS = ("补", "补充", "再发", "追加")
-DOC_SIGNALS = {"id_card", "vehicle_license", "driver_license"}
+from issuance_bot.services.product_line_rules import ProductLineRuleSet, build_product_line_ruleset
 
 
 def _stable_id(prefix: str, payload: dict[str, Any]) -> str:
@@ -74,18 +59,26 @@ class IntentRuleEngine:
     repository: IntentRepository = field(init=False)
     candidate_builder: CandidateWindowBuilder = field(init=False)
     case_requirements_builder: CaseRequirementsBuilder = field(init=False)
+    product_line_rules: ProductLineRuleSet = field(init=False)
     llm_evaluator: Any | None = None
     allow_rule_fallback_on_llm_error: bool = False
 
     def __post_init__(self) -> None:
         self.repository = IntentRepository(self.db_session)
-        self.candidate_builder = CandidateWindowBuilder(self.db_session)
-        requirements_config = CaseRequirementsConfig(
-            insurance_product_line=(self.settings.insurance_product_line if self.settings is not None else "motorcycle"),
-            default_accident_insurance_amount=(
-                int(self.settings.default_accident_insurance_amount) if self.settings is not None else 200
-            ),
+        insurance_product_line = self.settings.insurance_product_line if self.settings is not None else "motorcycle"
+        default_accident_insurance_amount = (
+            int(self.settings.default_accident_insurance_amount) if self.settings is not None else 200
         )
+        self.product_line_rules = build_product_line_ruleset(
+            insurance_product_line=insurance_product_line,
+            default_accident_insurance_amount=default_accident_insurance_amount,
+        )
+        self.candidate_builder = CandidateWindowBuilder(
+            self.db_session,
+            keyword_signals=self.product_line_rules.issuance_keywords,
+            document_signals=self.product_line_rules.document_signals,
+        )
+        requirements_config = self.product_line_rules.case_requirements_config()
         self.case_requirements_builder = CaseRequirementsBuilder(config=requirements_config)
 
     def process_session(self, *, session_id: str, window_size: int) -> dict[str, object]:
@@ -226,10 +219,14 @@ class IntentRuleEngine:
     ) -> IntentDecision:
         texts = _collect_texts(events)
         merged_text = "\n".join(texts)
-        has_issuance_keyword = any(keyword in merged_text for keyword in ISSUANCE_KEYWORDS)
-        has_supplementary_keyword = any(keyword in merged_text for keyword in SUPPLEMENTARY_KEYWORDS)
+        has_issuance_keyword = any(keyword in merged_text for keyword in self.product_line_rules.issuance_keywords)
+        has_supplementary_keyword = any(
+            keyword in merged_text for keyword in self.product_line_rules.supplementary_keywords
+        )
         has_media_message = any(event.message_type.value in {"image", "file"} for event in events)
-        has_doc_signal = any((result.doc_type or "").lower() in DOC_SIGNALS for result in ocr_results)
+        has_doc_signal = any(
+            (result.doc_type or "").lower() in self.product_line_rules.document_signals for result in ocr_results
+        )
 
         if has_open_case and (has_media_message or has_doc_signal or has_supplementary_keyword):
             return IntentDecision(

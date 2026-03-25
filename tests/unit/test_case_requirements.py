@@ -101,6 +101,24 @@ def test_case_requirements_uses_configured_default_amount_and_generic_explicit_v
     assert explicit_summary.accident_insurance_amount_source == "chat_explicit"
 
 
+def test_case_requirements_uses_configured_required_materials() -> None:
+    builder = CaseRequirementsBuilder(
+        config=CaseRequirementsConfig(
+            insurance_product_line="motorcycle",
+            default_accident_insurance_amount=200,
+            required_materials=("id_card",),
+        )
+    )
+
+    summary = builder.build(
+        events=[_event("evt-1", "资料发你了")],
+        ocr_results=[],
+    )
+
+    assert summary.required_materials == ["id_card"]
+    assert summary.missing_materials == ["id_card"]
+
+
 def test_case_requirements_merges_existing_case_materials_and_amount() -> None:
     builder = CaseRequirementsBuilder()
     existing_case = IssuanceCase(
