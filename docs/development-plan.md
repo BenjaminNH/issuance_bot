@@ -1,0 +1,259 @@
+# 开发计划与接手上下文
+
+本文件用于给后续接手的新会话快速恢复项目背景、当前分层、已完成进度与下一步实施顺序。
+
+目标不是替代主设计文档，而是提供一份更偏“执行态”的开发计划。
+
+## 1. 使用方式
+
+后续 agent 进入项目后，建议先读：
+
+1. `docs/README.md`
+2. `docs/development-plan.md`
+3. `docs/issuance-bot-v1-design.md`
+4. `docs/architecture/*.md`
+
+如果时间有限，至少先读本文件，再决定要不要深入主设计文档。
+
+## 2. 当前项目目标
+
+项目目标是重建一个本地优先、可审计的保险出单自动化系统。
+
+当前重建边界已经明确：
+
+- 保留并重建：个人微信桌面端入口、Gmail OAuth 与邮箱轮询、事件层、OCR 主链路、后续 Case 编排主干
+- 不再沿用：旧 workflow/domain、旧 Playwright 业务实现、ops console、AI bridge、WeCom 全链路、旧仓库里不可信的测试
+
+## 3. 为什么这样分层
+
+当前采用“驱动层 -> 监听层 -> 事件层 -> OCR 层 -> 业务编排层”的结构。
+
+原因是要把：
+
+- “怎么操作微信桌面端”
+- “怎么稳定监听群聊”
+- “怎么把消息沉淀成数据库事件”
+- “怎么把图片变成结构化字段”
+- “怎么判断是不是出单业务”
+
+这几件事拆开。
+
+这样后面不只是保险出单能复用，未来如果要做微信 AI 推销、客服、群运营，也能复用同一套微信监听底座。
+
+## 4. 当前职责划分
+
+### 4.1 微信 adapter 层
+
+位置：
+
+- `src/issuance_bot/adapters/channel/wechat_desktop/adapter.py`
+
+职责：
+
+- 扫描会话列表
+- 点击会话
+- 读取最近消息
+- 查找图片消息
+- 下载图片
+- 发送文本
+- 发送文件
+
+说明：
+
+- 这一层只负责“和微信桌面端交互”
+- 不负责数据库写入
+- 不负责意图识别
+- 不负责 Case 聚合
+
+### 4.2 监听层
+
+位置：
+
+- `src/issuance_bot/services/channel_listener.py`
+- `src/issuance_bot/app/workers/channel_worker.py`
+
+职责：
+
+- 未读触发
+- 重叠窗口读取
+- 消息差分
+- stale unread 保护
+
+说明：
+
+- 这一层负责“怎么稳定地把微信群聊变成事件流”
+- 不负责保险业务判断
+
+### 4.3 事件层
+
+位置：
+
+- `src/issuance_bot/infra/db/repositories/channel_event_repository.py`
+- `src/issuance_bot/services/channel_event_ingest.py`
+- `src/issuance_bot/app/workers/channel_ingest_worker.py`
+
+职责：
+
+- `ChatSession` upsert
+- `InboundEvent` 入库
+- `MediaAsset` 入库
+- 跨进程窗口回填与去重辅助
+
+说明：
+
+- 这一层把“监听得到的新增消息”变成结构化数据库记录
+
+### 4.4 OCR 层
+
+位置：
+
+- `src/issuance_bot/adapters/ocr/tencent_cloud/adapter.py`
+- `src/issuance_bot/infra/db/repositories/ocr_repository.py`
+- `src/issuance_bot/services/ocr_ingest.py`
+- `src/issuance_bot/app/workers/ocr_worker.py`
+
+职责：
+
+- 从待处理 `MediaAsset` 中取媒体
+- 调腾讯云 OCR
+- 写 `OcrResult`
+- 回写 `MediaAsset.ocr_status` 和 `doc_type`
+
+说明：
+
+- 当前只做 OCR 主链路
+- 还没有接 VLM 兜底
+- 还没有接意图识别
+
+### 4.5 业务编排层
+
+当前状态：
+
+- 尚未正式落地
+
+后续会承接：
+
+- `IntentRun`
+- `IssuanceCase`
+- case 聚合
+- 材料补充归并
+- 支付、保单、回传流程
+
+## 5. 当前已完成部分
+
+### 5.1 基础设施
+
+已完成：
+
+- `src/` 骨架
+- settings / logging / SQLite 初始化
+- 本地 Git 仓库与 `.gitignore`
+
+### 5.2 微信通道
+
+已完成：
+
+- 个人微信桌面端 adapter 迁移
+- 真实会话验证
+- 图片稳定保存链路验证
+- 已确认消息形态：
+  - 图片：`图片`
+  - 动画表情：`动画表情`
+  - 文件：多行文本 `文件 + 文件名 + 微信电脑版`
+
+### 5.3 Gmail 通道
+
+已完成：
+
+- Gmail OAuth adapter
+- Gmail mailbox adapter
+- mail worker
+- OAuth bootstrap 工具
+
+### 5.4 微信监听底座
+
+已完成：
+
+- `channel_listener`
+- `channel_worker`
+- 未读驱动
+- 重叠窗口差分
+- 单次同步入口：
+  - `issuance-bot channel-sync-once --session testbot`
+
+### 5.5 事件层
+
+已完成：
+
+- `ChatSession / InboundEvent / MediaAsset`
+- 图片媒体正式落库
+- 跨进程窗口回填
+- 去重与图片映射修正
+
+### 5.6 OCR 层
+
+已完成：
+
+- 腾讯云 OCR adapter 最小骨架
+- `MediaAsset -> OcrResult` 最小闭环
+- 单条失败不阻断整批
+- OCR 单次入口：
+  - `issuance-bot ocr-sync-once --limit 10`
+
+## 6. 当前尚未完成部分
+
+1. `IntentRun` 真正落地与候选窗口触发
+2. `IssuanceCase` 聚合逻辑
+3. OCR 失败后的 VLM 兜底
+4. 保险网站 adapter 正式实现
+5. Gmail 与 Case 的正式关联
+6. Web UI
+7. Excel 台账
+
+## 7. 当前建议的下一步顺序
+
+建议按以下顺序继续：
+
+1. 落 `intent_run`
+2. 落最小 `IssuanceCase` 聚合
+3. 把“消息 + OCR 结果”正式接进意图判断链
+4. 再开始第一个保险网站 adapter
+5. 然后补 Gmail 到 Case 的闭环
+6. 最后再做 Web UI 与台账
+
+## 8. 当前命令入口
+
+### 8.1 设置与初始化
+
+- `issuance-bot show-settings`
+- `issuance-bot init-db`
+
+### 8.2 微信
+
+- `issuance-bot channel-sync-once --session testbot`
+
+### 8.3 OCR
+
+- `issuance-bot ocr-sync-once --limit 10`
+
+### 8.4 Gmail
+
+- `issuance-bot-gmail-oauth-bootstrap --help`
+
+## 9. 当前关键约束
+
+1. `.tmp/` 只放临时探索脚本，不能当正式模块继续演化
+2. `var/` 是运行期目录，不提交 Git
+3. `sender_name` 当前只能 best-effort，不可作为主流程依赖
+4. 图片与附件不入 SQLite，只存元数据和文件路径
+5. 新功能继续保持模块化单体，不提前拆微服务
+
+## 10. 对后续 agent 的直接建议
+
+如果你是新接手的 agent：
+
+1. 先不要再回头改微信 adapter 的职责边界
+2. 默认把微信 adapter 视为“驱动层”
+3. 默认把监听、事件、OCR 视为独立可复用底座
+4. 后续优先往 `intent_run + IssuanceCase` 推进
+5. 若要改当前分层，先对照主设计文档确认是不是破坏了“可复用微信监听底座”这个目标

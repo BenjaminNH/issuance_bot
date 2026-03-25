@@ -43,13 +43,19 @@
 按以下顺序阅读：
 
 1. `docs/README.md`
-2. `docs/issuance-bot-v1-design.md`
-3. `docs/architecture/adr-001-channel-entry-via-wechat-desktop-rpa.md`
-4. `docs/architecture/adr-002-mailbox-via-gmail-oauth.md`
-5. `docs/architecture/adr-003-architecture-as-modular-monolith.md`
-6. `docs/architecture/adr-004-rebuild-carrier-adapter-from-scratch.md`
-7. `docs/architecture/adr-005-store-all-inbound-events-in-sqlite.md`
-8. `docs/architecture/adr-006-ocr-first-vlm-fallback.md`
+2. `docs/development-plan.md`
+3. `docs/issuance-bot-v1-design.md`
+4. `docs/architecture/adr-001-channel-entry-via-wechat-desktop-rpa.md`
+5. `docs/architecture/adr-002-mailbox-via-gmail-oauth.md`
+6. `docs/architecture/adr-003-architecture-as-modular-monolith.md`
+7. `docs/architecture/adr-004-rebuild-carrier-adapter-from-scratch.md`
+8. `docs/architecture/adr-005-store-all-inbound-events-in-sqlite.md`
+9. `docs/architecture/adr-006-ocr-first-vlm-fallback.md`
+
+补充要求：
+
+- 如果要快速恢复当前执行上下文，优先先读 `docs/development-plan.md`
+- 这份文档比主设计文档更偏“开发计划 + 已完成进度 + 下一步顺序”
 
 ## 4. 重建边界
 
