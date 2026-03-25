@@ -105,6 +105,7 @@ class IssuanceCase(SQLModel, table=True):
     id: str = Field(primary_key=True, max_length=128)
     source_channel: str = Field(default="wechat_desktop", index=True)
     source_session_id: str = Field(index=True, foreign_key="chatsession.id")
+    insurance_product_line: str = Field(default="motorcycle", index=True)
     status: CaseStatus = Field(default=CaseStatus.NEW, index=True)
     carrier_code: str | None = Field(default=None, index=True)
     customer_display_name: str | None = None

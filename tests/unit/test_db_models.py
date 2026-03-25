@@ -23,6 +23,7 @@ def test_case_defaults_match_design() -> None:
     )
 
     assert case.status == CaseStatus.NEW
+    assert case.insurance_product_line == "motorcycle"
     assert case.accident_insurance_amount == 200
     assert case.accident_insurance_amount_source == "default"
     assert case.required_materials_json == []

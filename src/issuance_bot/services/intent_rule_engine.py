@@ -10,8 +10,9 @@ from sqlmodel import Session
 from issuance_bot.domain.enums import CaseStatus, IntentType
 from issuance_bot.infra.db.models import InboundEvent, OcrResult
 from issuance_bot.infra.db.repositories import IntentRepository
+from issuance_bot.infra.settings import AppSettings
 from issuance_bot.services.candidate_window import CandidateWindow, CandidateWindowBuilder
-from issuance_bot.services.case_requirements import CaseRequirementsBuilder
+from issuance_bot.services.case_requirements import CaseRequirementsBuilder, CaseRequirementsConfig
 
 ISSUANCE_KEYWORDS = (
     "出单",
@@ -69,6 +70,7 @@ class IntentDecision:
 @dataclass(slots=True)
 class IntentRuleEngine:
     db_session: Session
+    settings: AppSettings | None = None
     repository: IntentRepository = field(init=False)
     candidate_builder: CandidateWindowBuilder = field(init=False)
     case_requirements_builder: CaseRequirementsBuilder = field(init=False)
@@ -78,7 +80,13 @@ class IntentRuleEngine:
     def __post_init__(self) -> None:
         self.repository = IntentRepository(self.db_session)
         self.candidate_builder = CandidateWindowBuilder(self.db_session)
-        self.case_requirements_builder = CaseRequirementsBuilder()
+        requirements_config = CaseRequirementsConfig(
+            insurance_product_line=(self.settings.insurance_product_line if self.settings is not None else "motorcycle"),
+            default_accident_insurance_amount=(
+                int(self.settings.default_accident_insurance_amount) if self.settings is not None else 200
+            ),
+        )
+        self.case_requirements_builder = CaseRequirementsBuilder(config=requirements_config)
 
     def process_session(self, *, session_id: str, window_size: int) -> dict[str, object]:
         window = self.candidate_builder.build_for_session(session_id=session_id, window_size=window_size)
@@ -115,6 +123,7 @@ class IntentRuleEngine:
             created_case = self.repository.create_issuance_case(
                 case_id=_stable_id("case", case_payload),
                 session_id=session_id,
+                insurance_product_line=case_requirements.insurance_product_line,
                 status=CaseStatus.READY_FOR_UNDERWRITING if case_requirements.required_fields_ready else CaseStatus.COLLECTING_MATERIALS,
                 customer_display_name=customer_display_name,
                 intent_confidence=decision.confidence,
@@ -131,6 +140,7 @@ class IntentRuleEngine:
         elif decision.intent == IntentType.SUPPLEMENTARY_MATERIAL and open_case is not None:
             self.repository.update_case(
                 open_case,
+                insurance_product_line=case_requirements.insurance_product_line,
                 status=CaseStatus.READY_FOR_UNDERWRITING if case_requirements.required_fields_ready else CaseStatus.COLLECTING_MATERIALS,
                 intent_confidence=decision.confidence,
                 customer_display_name=customer_display_name,

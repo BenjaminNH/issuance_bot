@@ -221,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         with session_scope(context.engine) as db_session:
             worker = IntentWorker(
                 db_session=db_session,
+                settings=context.settings,
                 llm_evaluator=llm_evaluator,
                 allow_rule_fallback_on_llm_error=bool(args.allow_rule_fallback),
             )
@@ -262,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
                 ocr_worker=configured_ocr_worker,
                 intent_worker=IntentWorker(
                     db_session=db_session,
+                    settings=context.settings,
                     llm_evaluator=llm_evaluator,
                     allow_rule_fallback_on_llm_error=bool(args.allow_rule_fallback),
                 ),

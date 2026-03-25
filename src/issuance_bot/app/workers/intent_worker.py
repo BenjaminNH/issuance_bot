@@ -69,6 +69,7 @@ def worker_summary(settings: AppSettings | None = None) -> dict[str, object]:
 @dataclass(slots=True)
 class IntentWorker:
     db_session: Session
+    settings: AppSettings | None = None
     llm_evaluator: Any | None = None
     allow_rule_fallback_on_llm_error: bool = False
 
@@ -77,6 +78,7 @@ class IntentWorker:
         session_ids = repository.list_pending_session_ids(limit=limit_sessions)
         engine = IntentRuleEngine(
             self.db_session,
+            settings=self.settings or load_settings(),
             llm_evaluator=self.llm_evaluator,
             allow_rule_fallback_on_llm_error=self.allow_rule_fallback_on_llm_error,
         )

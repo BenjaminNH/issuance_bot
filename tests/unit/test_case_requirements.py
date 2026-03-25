@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from issuance_bot.domain.enums import MessageType
 from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
-from issuance_bot.services.case_requirements import CaseRequirementsBuilder
+from issuance_bot.services.case_requirements import CaseRequirementsBuilder, CaseRequirementsConfig
 
 
 def _event(event_id: str, title: str, *, message_type: MessageType = MessageType.TEXT) -> InboundEvent:
@@ -33,6 +33,7 @@ def test_case_requirements_default_accident_amount_and_missing_vehicle_license()
     )
 
     assert summary.customer_display_name == "刘湘林"
+    assert summary.insurance_product_line == "motorcycle"
     assert summary.accident_insurance_amount == 200
     assert summary.accident_insurance_amount_source == "default"
     assert summary.required_fields_ready is False
@@ -75,6 +76,29 @@ def test_case_requirements_marks_explicit_200_as_chat_source() -> None:
 
     assert summary.accident_insurance_amount == 200
     assert summary.accident_insurance_amount_source == "chat_explicit"
+
+
+def test_case_requirements_uses_configured_default_amount_and_generic_explicit_values() -> None:
+    builder = CaseRequirementsBuilder(
+        config=CaseRequirementsConfig(
+            insurance_product_line="motorcycle",
+            default_accident_insurance_amount=300,
+        )
+    )
+
+    default_summary = builder.build(
+        events=[_event("evt-1", "资料发你了")],
+        ocr_results=[],
+    )
+    explicit_summary = builder.build(
+        events=[_event("evt-2", "意外险 400")],
+        ocr_results=[],
+    )
+
+    assert default_summary.accident_insurance_amount == 300
+    assert default_summary.accident_insurance_amount_source == "default"
+    assert explicit_summary.accident_insurance_amount == 400
+    assert explicit_summary.accident_insurance_amount_source == "chat_explicit"
 
 
 def test_case_requirements_merges_existing_case_materials_and_amount() -> None:

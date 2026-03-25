@@ -65,6 +65,7 @@ def test_intent_rule_engine_creates_new_case_for_new_issuance_request(tmp_path: 
     assert summary["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value
     assert intent_run.result_intent == IntentType.NEW_ISSUANCE_REQUEST
     assert issuance_case.status == CaseStatus.COLLECTING_MATERIALS
+    assert issuance_case.insurance_product_line == "motorcycle"
     assert issuance_case.customer_display_name == "刘湘林"
     assert issuance_case.accident_insurance_amount == 200
     assert issuance_case.accident_insurance_amount_source == "default"
@@ -159,6 +160,7 @@ def test_intent_rule_engine_marks_case_ready_when_id_and_vehicle_license_are_pre
     assert summary["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value
     assert issuance_case.status == CaseStatus.READY_FOR_UNDERWRITING
     assert issuance_case.required_fields_ready is True
+    assert issuance_case.insurance_product_line == "motorcycle"
     assert issuance_case.accident_insurance_amount == 100
     assert issuance_case.accident_insurance_amount_source == "chat_explicit"
     assert issuance_case.received_materials_json == ["id_card", "vehicle_license"]
@@ -235,11 +237,59 @@ def test_intent_rule_engine_uses_existing_case_for_supplementary_material(tmp_pa
     assert intent_run.case_id == "case-1"
     assert len(cases) == 1
     assert cases[0].status == CaseStatus.READY_FOR_UNDERWRITING
+    assert cases[0].insurance_product_line == "motorcycle"
     assert cases[0].required_fields_ready is True
     assert cases[0].received_materials_json == ["id_card", "vehicle_license"]
     assert cases[0].missing_materials_json == []
     assert cases[0].accident_insurance_amount == 100
     assert cases[0].accident_insurance_amount_source == "chat_explicit"
+
+
+def test_intent_rule_engine_uses_configured_default_amount_and_product_line(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            InboundEvent(
+                id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                message_type="image",
+                fingerprint="fp-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "image", "title": "图片", "window_index": 0},
+            )
+        )
+        session.add(
+            MediaAsset(
+                id="media-1",
+                event_id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                file_path="var/channel/downloads/id-card.jpg",
+                media_hash="hash-1",
+                ocr_status=OcrStatus.COMPLETED,
+                doc_type="id_card",
+            )
+        )
+        session.add(
+            OcrResult(
+                id="ocr-1",
+                media_id="media-1",
+                provider="tencent_ocr",
+                doc_type="id_card",
+                fields_json={"Name": "刘湘林"},
+            )
+        )
+        session.commit()
+
+        settings = AppSettings(app_data_dir=tmp_path / "var", insurance_product_line="motorcycle", default_accident_insurance_amount=300)
+        engine = IntentRuleEngine(session, settings=settings)
+        summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
+
+        issuance_case = session.exec(select(IssuanceCase)).one()
+
+    assert summary["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value
+    assert issuance_case.insurance_product_line == "motorcycle"
+    assert issuance_case.accident_insurance_amount == 300
+    assert issuance_case.accident_insurance_amount_source == "default"
 
 
 def test_intent_rule_engine_marks_casual_chat_without_creating_case(tmp_path: Path) -> None:

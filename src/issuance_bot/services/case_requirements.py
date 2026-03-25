@@ -1,18 +1,28 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
 
 
 REQUIRED_MATERIALS = ["id_card", "vehicle_license"]
-AMOUNT_PATTERN = re.compile(r"(?<!\d)(100|200)(?!\d)")
+ACCIDENT_AMOUNT_PATTERNS = (
+    re.compile(r"意外险[^\d]{0,8}(\d{2,4})"),
+    re.compile(r"(\d{2,4})[^\d\n]{0,8}意外险"),
+)
+
+
+@dataclass(slots=True)
+class CaseRequirementsConfig:
+    insurance_product_line: str = "motorcycle"
+    default_accident_insurance_amount: int = 200
 
 
 @dataclass(slots=True)
 class CaseRequirementsSummary:
+    insurance_product_line: str
     customer_display_name: str | None
     accident_insurance_amount: int
     accident_insurance_amount_source: str
@@ -24,7 +34,10 @@ class CaseRequirementsSummary:
     field_sources: dict[str, Any]
 
 
+@dataclass(slots=True)
 class CaseRequirementsBuilder:
+    config: CaseRequirementsConfig = field(default_factory=CaseRequirementsConfig)
+
     def build(
         self,
         *,
@@ -64,6 +77,7 @@ class CaseRequirementsBuilder:
         required_fields_ready = not missing_materials
 
         return CaseRequirementsSummary(
+            insurance_product_line=self._insurance_product_line(existing_case),
             customer_display_name=customer_display_name,
             accident_insurance_amount=accident_amount,
             accident_insurance_amount_source=amount_source,
@@ -87,22 +101,36 @@ class CaseRequirementsBuilder:
                 texts.append(raw_title)
         return [text for text in texts if text]
 
-    @staticmethod
     def _extract_accident_amount(
+        self,
         text_fragments: list[str],
         *,
         existing_case: IssuanceCase | None,
     ) -> tuple[int, str]:
-        merged_text = "\n".join(text_fragments)
-        match = AMOUNT_PATTERN.search(merged_text)
-        if match:
-            return int(match.group(1)), "chat_explicit"
+        for text in text_fragments:
+            explicit_amount = self._extract_explicit_amount_from_text(text)
+            if explicit_amount is not None:
+                return explicit_amount, "chat_explicit"
         if existing_case is not None:
             return (
-                int(existing_case.accident_insurance_amount or 200),
+                int(existing_case.accident_insurance_amount or self.config.default_accident_insurance_amount),
                 str(existing_case.accident_insurance_amount_source or "default"),
             )
-        return 200, "default"
+        return self.config.default_accident_insurance_amount, "default"
+
+    @staticmethod
+    def _extract_explicit_amount_from_text(text: str) -> int | None:
+        normalized = text.replace(" ", "")
+        for pattern in ACCIDENT_AMOUNT_PATTERNS:
+            match = pattern.search(normalized)
+            if match:
+                return int(match.group(1))
+        return None
+
+    def _insurance_product_line(self, existing_case: IssuanceCase | None) -> str:
+        if existing_case is not None and str(existing_case.insurance_product_line or "").strip():
+            return str(existing_case.insurance_product_line)
+        return self.config.insurance_product_line
 
     @staticmethod
     def _extract_customer_name(result: OcrResult) -> str | None:

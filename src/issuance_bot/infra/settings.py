@@ -44,6 +44,8 @@ class AppSettings(BaseSettings):
     openrouter_api_key: str | None = None
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_extra_headers: dict[str, str] | None = None
+    insurance_product_line: str = "motorcycle"
+    default_accident_insurance_amount: int = 200
 
     bpic_browser_profile_dir: Path | None = None
     bpic_storage_state_path: Path | None = None
@@ -137,6 +139,8 @@ class AppSettings(BaseSettings):
             "llm_model": self.llm_model,
             "openrouter_base_url": self.openrouter_base_url,
             "openrouter_api_key_configured": bool(self.openrouter_api_key),
+            "insurance_product_line": self.insurance_product_line,
+            "default_accident_insurance_amount": self.default_accident_insurance_amount,
         }
 
 
