@@ -7,7 +7,9 @@ from pathlib import Path
 from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
 from issuance_bot.app.bootstrap import build_app_context
 from issuance_bot.app.workers.channel_ingest_worker import ChannelIngestWorker
-from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider
+from issuance_bot.app.workers.intent_worker import IntentWorker
+from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider, ocr_requirements
+from issuance_bot.app.workers.pipeline_worker import PipelineWorker
 from issuance_bot.infra.db.session import session_scope
 
 
@@ -55,6 +57,57 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=10,
         help="Maximum number of pending media assets to process in one run.",
+    )
+
+    intent_sync_parser = subparsers.add_parser(
+        "intent-sync-once",
+        help="Process pending channel events into intent runs and issuance cases once.",
+    )
+    intent_sync_parser.add_argument(
+        "--limit-sessions",
+        type=int,
+        default=10,
+        help="Maximum number of sessions with pending events to process.",
+    )
+    intent_sync_parser.add_argument(
+        "--window-size",
+        type=int,
+        default=20,
+        help="Maximum number of pending events to consider per session.",
+    )
+
+    pipeline_sync_parser = subparsers.add_parser(
+        "pipeline-sync-once",
+        help="Run channel ingest, OCR, and intent evaluation once in a single process.",
+    )
+    pipeline_sync_parser.add_argument(
+        "--session",
+        required=True,
+        help="WeChat session name to monitor, for example 'testbot'.",
+    )
+    pipeline_sync_parser.add_argument(
+        "--max-last-n",
+        type=int,
+        default=20,
+        help="Upper bound for the overlap window used when reading recent messages.",
+    )
+    pipeline_sync_parser.add_argument(
+        "--ocr-limit",
+        type=int,
+        default=10,
+        help="Maximum number of pending media assets to process in one run.",
+    )
+    pipeline_sync_parser.add_argument(
+        "--limit-sessions",
+        type=int,
+        default=10,
+        help="Maximum number of sessions with pending events to process.",
+    )
+    pipeline_sync_parser.add_argument(
+        "--window-size",
+        type=int,
+        default=20,
+        help="Maximum number of pending events to consider per session.",
     )
 
     return parser
@@ -122,6 +175,54 @@ def main(argv: list[str] | None = None) -> int:
                 raw_result_dir=context.settings.resolved_ocr_result_dir,
             )
             result = worker.run_once(limit=int(args.limit))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "intent-sync-once":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        with session_scope(context.engine) as db_session:
+            worker = IntentWorker(db_session=db_session)
+            result = worker.run_once(
+                limit_sessions=int(args.limit_sessions),
+                window_size=int(args.window_size),
+            )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "pipeline-sync-once":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = WeChatDesktopAdapter(
+            window_title=context.settings.wechat_window_title,
+            save_dir=context.settings.resolved_wechat_download_dir,
+            screenshot_dir=context.settings.resolved_wechat_screenshot_dir,
+        )
+        with session_scope(context.engine) as db_session:
+            channel_worker = ChannelIngestWorker(
+                adapter=adapter,
+                db_session=db_session,
+                session_name=args.session,
+                max_last_n=int(args.max_last_n),
+            )
+            configured_ocr_worker = None
+            if not ocr_requirements(context.settings):
+                provider = build_ocr_provider(context.settings)
+                configured_ocr_worker = OcrWorker(
+                    db_session=db_session,
+                    provider=provider,
+                    raw_result_dir=context.settings.resolved_ocr_result_dir,
+                )
+            worker = PipelineWorker(
+                channel_worker=channel_worker,
+                ocr_worker=configured_ocr_worker,
+                intent_worker=IntentWorker(db_session=db_session),
+            )
+            result = worker.run_once(
+                ocr_limit=int(args.ocr_limit),
+                limit_sessions=int(args.limit_sessions),
+                window_size=int(args.window_size),
+            )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 

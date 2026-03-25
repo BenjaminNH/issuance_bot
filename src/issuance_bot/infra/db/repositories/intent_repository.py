@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlmodel import Session, select
+
+from issuance_bot.domain.enums import CaseStatus, IntentType, ProcessingStatus
+from issuance_bot.infra.db.models import InboundEvent, IntentRun, IssuanceCase, MediaAsset, OcrResult, utc_now
+
+
+TERMINAL_CASE_STATUSES = {CaseStatus.COMPLETED, CaseStatus.FAILED}
+
+
+@dataclass(slots=True)
+class IntentRepository:
+    db_session: Session
+
+    def list_candidate_session_ids(self, *, limit: int) -> list[str]:
+        statement = (
+            select(InboundEvent)
+            .where(InboundEvent.processed_status == ProcessingStatus.PENDING)
+            .order_by(InboundEvent.captured_at, InboundEvent.id)
+        )
+        pending_events = list(self.db_session.exec(statement))
+        session_ids: list[str] = []
+        seen: set[str] = set()
+        for event in pending_events:
+            if event.session_id in seen:
+                continue
+            seen.add(event.session_id)
+            session_ids.append(event.session_id)
+            if len(session_ids) >= limit:
+                break
+        return session_ids
+
+    def list_pending_events_for_session(self, *, session_id: str, limit: int) -> list[InboundEvent]:
+        statement = (
+            select(InboundEvent)
+            .where(
+                InboundEvent.session_id == session_id,
+                InboundEvent.processed_status == ProcessingStatus.PENDING,
+            )
+            .order_by(InboundEvent.captured_at.desc())
+            .limit(limit)
+        )
+        events = list(self.db_session.exec(statement))
+        events.sort(
+            key=lambda event: (
+                event.captured_at,
+                int((event.raw_payload or {}).get("window_index", 0) or 0),
+                event.id,
+            )
+        )
+        return events
+
+    def list_ocr_results_for_event_ids(self, event_ids: list[str]) -> dict[str, list[OcrResult]]:
+        if not event_ids:
+            return {}
+        statement = (
+            select(MediaAsset.event_id, OcrResult)
+            .join(OcrResult, OcrResult.media_id == MediaAsset.id)
+            .where(MediaAsset.event_id.in_(event_ids))
+        )
+        mapping: dict[str, list[OcrResult]] = {}
+        for event_id, ocr_result in self.db_session.exec(statement):
+            mapping.setdefault(str(event_id), []).append(ocr_result)
+        return mapping
+
+    def find_open_case_for_session(self, *, session_id: str) -> IssuanceCase | None:
+        statement = (
+            select(IssuanceCase)
+            .where(
+                IssuanceCase.source_session_id == session_id,
+                IssuanceCase.status.notin_(TERMINAL_CASE_STATUSES),
+            )
+            .order_by(IssuanceCase.updated_at.desc(), IssuanceCase.id.desc())
+        )
+        return self.db_session.exec(statement).first()
+
+    def create_case(
+        self,
+        *,
+        case_id: str,
+        session_id: str,
+        status: CaseStatus,
+        customer_display_name: str | None,
+        intent_confidence: float | None,
+    ) -> IssuanceCase:
+        now = utc_now()
+        issuance_case = IssuanceCase(
+            id=case_id,
+            source_session_id=session_id,
+            status=status,
+            customer_display_name=customer_display_name,
+            intent_confidence=intent_confidence,
+            updated_at=now,
+        )
+        self.db_session.add(issuance_case)
+        return issuance_case
+
+    def update_case(
+        self,
+        issuance_case: IssuanceCase,
+        *,
+        status: CaseStatus | None = None,
+        intent_confidence: float | None = None,
+        customer_display_name: str | None = None,
+    ) -> None:
+        issuance_case.updated_at = utc_now()
+        if status is not None:
+            issuance_case.status = status
+        if intent_confidence is not None:
+            issuance_case.intent_confidence = intent_confidence
+        if customer_display_name and not issuance_case.customer_display_name:
+            issuance_case.customer_display_name = customer_display_name
+        self.db_session.add(issuance_case)
+
+    def create_intent_run(
+        self,
+        *,
+        intent_run_id: str | None = None,
+        run_id: str | None = None,
+        session_id: str,
+        case_id: str | None,
+        window_start: datetime,
+        window_end: datetime,
+        trigger_reason: str,
+        result_intent: IntentType,
+        confidence: float | None,
+        prompt_excerpt: str | None,
+    ) -> IntentRun:
+        resolved_run_id = intent_run_id or run_id
+        if not resolved_run_id:
+            raise ValueError("intent_run_id or run_id is required")
+        run = IntentRun(
+            id=resolved_run_id,
+            session_id=session_id,
+            case_id=case_id,
+            window_start=window_start,
+            window_end=window_end,
+            trigger_reason=trigger_reason,
+            result_intent=result_intent,
+            confidence=confidence,
+            prompt_excerpt=prompt_excerpt,
+        )
+        self.db_session.add(run)
+        return run
+
+    def mark_events_processed(
+        self,
+        events: list[InboundEvent] | None = None,
+        event_ids: list[str] | None = None,
+        *,
+        status: ProcessingStatus = ProcessingStatus.COMPLETED,
+    ) -> None:
+        target_events = events
+        if target_events is None and event_ids:
+            statement = select(InboundEvent).where(InboundEvent.id.in_(event_ids))
+            target_events = list(self.db_session.exec(statement))
+        if not target_events:
+            return
+        for event in target_events:
+            event.processed_status = status
+            self.db_session.add(event)
+
+    # Backward-compatible aliases while the layer settles.
+    def list_pending_session_ids(self, *, limit: int) -> list[str]:
+        return self.list_candidate_session_ids(limit=limit)
+
+    def list_ocr_results_by_event_ids(self, *, event_ids: list[str]) -> dict[str, list[OcrResult]]:
+        return self.list_ocr_results_for_event_ids(event_ids)
+
+    def create_issuance_case(
+        self,
+        *,
+        case_id: str,
+        session_id: str,
+        status: CaseStatus,
+        customer_display_name: str | None,
+        intent_confidence: float | None,
+    ) -> IssuanceCase:
+        return self.create_case(
+            case_id=case_id,
+            session_id=session_id,
+            status=status,
+            customer_display_name=customer_display_name,
+            intent_confidence=intent_confidence,
+        )
