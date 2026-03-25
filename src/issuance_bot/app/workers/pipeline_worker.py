@@ -22,6 +22,7 @@ class PipelineWorker:
     intent_worker: Any
     ocr_worker: Any | None = None
     mail_worker: Any | None = None
+    underwriting_worker: Any | None = None
 
     def run_once(
         self,
@@ -29,6 +30,7 @@ class PipelineWorker:
         ocr_limit: int,
         limit_sessions: int,
         window_size: int,
+        limit_cases: int = 5,
     ) -> dict[str, object]:
         channel_result = self.channel_worker.run_once()
         if self.ocr_worker is None:
@@ -51,6 +53,14 @@ class PipelineWorker:
             }
         else:
             mail_result = self.mail_worker.run_once()
+        if self.underwriting_worker is None:
+            underwriting_result: dict[str, object] = {
+                "worker": "underwriting_worker",
+                "status": "skipped",
+                "reason": "not_configured",
+            }
+        else:
+            underwriting_result = self.underwriting_worker.run_once(limit_cases=limit_cases)
         return {
             "worker": "pipeline_worker",
             "status": "completed",
@@ -58,4 +68,5 @@ class PipelineWorker:
             "ocr": ocr_result,
             "intent": intent_result,
             "mail": mail_result,
+            "underwriting": underwriting_result,
         }

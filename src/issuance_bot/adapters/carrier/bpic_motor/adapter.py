@@ -26,15 +26,13 @@ class BpicMotorAdapter:
 
     @classmethod
     def from_settings(cls, settings: AppSettings) -> "BpicMotorAdapter":
+        browser_profile_dir = getattr(settings, "bpic_browser_profile_dir", None)
+        storage_state_path = getattr(settings, "bpic_storage_state_path", None)
         return cls(
-            browser_profile_dir=settings.bpic_browser_profile_dir.resolve()
-            if settings.bpic_browser_profile_dir is not None
-            else None,
-            storage_state_path=settings.bpic_storage_state_path.resolve()
-            if settings.bpic_storage_state_path is not None
-            else None,
-            base_url=settings.bpic_base_url,
-            bootstrap_url=settings.bpic_bootstrap_url,
+            browser_profile_dir=browser_profile_dir.resolve() if browser_profile_dir is not None else None,
+            storage_state_path=storage_state_path.resolve() if storage_state_path is not None else None,
+            base_url=getattr(settings, "bpic_base_url", None),
+            bootstrap_url=getattr(settings, "bpic_bootstrap_url", None),
         )
 
     def configuration_requirements(self) -> list[str]:

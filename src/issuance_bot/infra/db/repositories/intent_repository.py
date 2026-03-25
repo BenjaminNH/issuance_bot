@@ -85,6 +85,7 @@ class IntentRepository:
         case_id: str,
         session_id: str,
         insurance_product_line: str = "motorcycle",
+        carrier_code: str | None = None,
         status: CaseStatus,
         customer_display_name: str | None,
         intent_confidence: float | None,
@@ -102,6 +103,7 @@ class IntentRepository:
             id=case_id,
             source_session_id=session_id,
             insurance_product_line=insurance_product_line,
+            carrier_code=carrier_code,
             status=status,
             customer_display_name=customer_display_name,
             intent_confidence=intent_confidence,
@@ -123,6 +125,7 @@ class IntentRepository:
         issuance_case: IssuanceCase,
         *,
         insurance_product_line: str | None = None,
+        carrier_code: str | None = None,
         status: CaseStatus | None = None,
         intent_confidence: float | None = None,
         customer_display_name: str | None = None,
@@ -138,6 +141,8 @@ class IntentRepository:
         issuance_case.updated_at = utc_now()
         if insurance_product_line is not None:
             issuance_case.insurance_product_line = insurance_product_line
+        if carrier_code is not None:
+            issuance_case.carrier_code = carrier_code
         if status is not None:
             issuance_case.status = status
         if intent_confidence is not None:
@@ -223,6 +228,7 @@ class IntentRepository:
         case_id: str,
         session_id: str,
         insurance_product_line: str = "motorcycle",
+        carrier_code: str | None = None,
         status: CaseStatus,
         customer_display_name: str | None,
         intent_confidence: float | None,
@@ -239,6 +245,7 @@ class IntentRepository:
             case_id=case_id,
             session_id=session_id,
             insurance_product_line=insurance_product_line,
+            carrier_code=carrier_code,
             status=status,
             customer_display_name=customer_display_name,
             intent_confidence=intent_confidence,

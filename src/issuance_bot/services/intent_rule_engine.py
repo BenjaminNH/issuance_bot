@@ -117,6 +117,7 @@ class IntentRuleEngine:
                 case_id=_stable_id("case", case_payload),
                 session_id=session_id,
                 insurance_product_line=case_requirements.insurance_product_line,
+                carrier_code=self.product_line_rules.default_carrier_code,
                 status=CaseStatus.READY_FOR_UNDERWRITING if case_requirements.required_fields_ready else CaseStatus.COLLECTING_MATERIALS,
                 customer_display_name=customer_display_name,
                 intent_confidence=decision.confidence,
@@ -134,6 +135,7 @@ class IntentRuleEngine:
             self.repository.update_case(
                 open_case,
                 insurance_product_line=case_requirements.insurance_product_line,
+                carrier_code=self.product_line_rules.default_carrier_code,
                 status=CaseStatus.READY_FOR_UNDERWRITING if case_requirements.required_fields_ready else CaseStatus.COLLECTING_MATERIALS,
                 intent_confidence=decision.confidence,
                 customer_display_name=customer_display_name,

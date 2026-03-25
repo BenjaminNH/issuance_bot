@@ -31,6 +31,7 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
     monkeypatch.setattr(cli, "build_app_context", lambda env_file=None, echo_sql=False: context)
     monkeypatch.setattr(cli, "ocr_requirements", lambda settings: [])
     monkeypatch.setattr(cli, "build_ocr_provider", lambda settings: "ocr-provider")
+    monkeypatch.setattr(cli, "build_carrier_adapters", lambda settings: {"bpic_motor": "adapter"})
 
     class _FakeAdapter:
         def __init__(self, **kwargs: object) -> None:
@@ -60,20 +61,34 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
             captured["window_size"] = window_size
             return {"status": "completed"}
 
+    class _FakeUnderwritingWorker:
+        def __init__(self, **kwargs: object) -> None:
+            captured["underwriting_worker_kwargs"] = kwargs
+
     class _FakePipelineWorker:
-        def __init__(self, *, channel_worker: object, ocr_worker: object, intent_worker: object, mail_worker: object) -> None:
+        def __init__(
+            self,
+            *,
+            channel_worker: object,
+            ocr_worker: object,
+            intent_worker: object,
+            mail_worker: object,
+            underwriting_worker: object,
+        ) -> None:
             captured["pipeline_workers"] = {
                 "channel_worker": channel_worker,
                 "ocr_worker": ocr_worker,
                 "intent_worker": intent_worker,
                 "mail_worker": mail_worker,
+                "underwriting_worker": underwriting_worker,
             }
 
-        def run_once(self, *, ocr_limit: int, limit_sessions: int, window_size: int) -> dict[str, object]:
+        def run_once(self, *, ocr_limit: int, limit_sessions: int, window_size: int, limit_cases: int) -> dict[str, object]:
             captured["pipeline_args"] = {
                 "ocr_limit": ocr_limit,
                 "limit_sessions": limit_sessions,
                 "window_size": window_size,
+                "limit_cases": limit_cases,
             }
             return {"status": "completed", "channel": {"status": "ingested"}}
 
@@ -92,6 +107,7 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
     monkeypatch.setattr(cli, "OcrWorker", _FakeOcrWorker)
     monkeypatch.setattr(cli, "IntentWorker", _FakeIntentWorker)
     monkeypatch.setattr(cli, "MailIngestWorker", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(cli, "UnderwritingWorker", _FakeUnderwritingWorker)
     monkeypatch.setattr(cli, "PipelineWorker", _FakePipelineWorker)
     monkeypatch.setattr(cli, "session_scope", lambda engine: _FakeSessionScope(engine))
 
@@ -104,17 +120,20 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
             "30",
             "--ocr-limit",
             "6",
-            "--limit-sessions",
-            "5",
-            "--window-size",
-            "15",
-        ]
-    )
+                "--limit-sessions",
+                "5",
+                "--window-size",
+                "15",
+                "--limit-cases",
+                "4",
+            ]
+        )
 
     payload = json.loads(capsys.readouterr().out)
     assert exit_code == 0
     assert context.initialized is True
     assert captured["intent_worker_kwargs"]["db_session"] == "db-session"
     assert captured["pipeline_workers"]["mail_worker"].db_session == "db-session"
-    assert captured["pipeline_args"] == {"ocr_limit": 6, "limit_sessions": 5, "window_size": 15}
+    assert captured["underwriting_worker_kwargs"]["db_session"] == "db-session"
+    assert captured["pipeline_args"] == {"ocr_limit": 6, "limit_sessions": 5, "window_size": 15, "limit_cases": 4}
     assert payload["status"] == "completed"

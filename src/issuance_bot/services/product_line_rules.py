@@ -25,6 +25,7 @@ DEFAULT_DOCUMENT_SIGNALS = frozenset({"id_card", "vehicle_license", "driver_lice
 @dataclass(frozen=True, slots=True)
 class ProductLineRuleSet:
     insurance_product_line: str
+    default_carrier_code: str | None = None
     default_accident_insurance_amount: int = 200
     required_materials: tuple[str, ...] = DEFAULT_REQUIRED_MATERIALS
     issuance_keywords: tuple[str, ...] = DEFAULT_ISSUANCE_KEYWORDS
@@ -49,6 +50,7 @@ def build_product_line_ruleset(
     if normalized_product_line == "motorcycle":
         return ProductLineRuleSet(
             insurance_product_line="motorcycle",
+            default_carrier_code="bpic_motor",
             default_accident_insurance_amount=default_accident_insurance_amount,
         )
 

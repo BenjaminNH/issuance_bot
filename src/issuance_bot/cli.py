@@ -11,6 +11,7 @@ from issuance_bot.app.workers.intent_worker import IntentWorker, build_llm_evalu
 from issuance_bot.app.workers.mail_ingest_worker import MailIngestWorker
 from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider, ocr_requirements
 from issuance_bot.app.workers.pipeline_worker import PipelineWorker
+from issuance_bot.app.workers.underwriting_worker import UnderwritingWorker, build_carrier_adapters
 from issuance_bot.infra.db.session import session_scope
 
 
@@ -127,9 +128,26 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Maximum number of pending events to consider per session.",
     )
     pipeline_sync_parser.add_argument(
+        "--limit-cases",
+        type=int,
+        default=5,
+        help="Maximum number of ready issuance cases to hand to carrier adapters.",
+    )
+    pipeline_sync_parser.add_argument(
         "--allow-rule-fallback",
         action="store_true",
         help="Allow rule-based fallback immediately if LLM evaluation fails.",
+    )
+
+    underwriting_sync_parser = subparsers.add_parser(
+        "underwriting-sync-once",
+        help="Process ready issuance cases through configured carrier adapters once.",
+    )
+    underwriting_sync_parser.add_argument(
+        "--limit-cases",
+        type=int,
+        default=5,
+        help="Maximum number of ready issuance cases to process in one run.",
     )
 
     return parser
@@ -271,12 +289,31 @@ def main(argv: list[str] | None = None) -> int:
                     db_session=db_session,
                     settings=context.settings,
                 ),
+                underwriting_worker=UnderwritingWorker(
+                    db_session=db_session,
+                    settings=context.settings,
+                    carrier_adapters=build_carrier_adapters(context.settings),
+                ),
             )
             result = worker.run_once(
                 ocr_limit=int(args.ocr_limit),
                 limit_sessions=int(args.limit_sessions),
                 window_size=int(args.window_size),
+                limit_cases=int(args.limit_cases),
             )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "underwriting-sync-once":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        with session_scope(context.engine) as db_session:
+            worker = UnderwritingWorker(
+                db_session=db_session,
+                settings=context.settings,
+                carrier_adapters=build_carrier_adapters(context.settings),
+            )
+            result = worker.run_once(limit_cases=int(args.limit_cases))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 

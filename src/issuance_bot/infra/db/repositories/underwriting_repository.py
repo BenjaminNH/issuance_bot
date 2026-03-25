@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from sqlmodel import Session, select
+
+from issuance_bot.domain.enums import CaseStatus
+from issuance_bot.infra.db.models import IssuanceCase, utc_now
+
+
+@dataclass(slots=True)
+class UnderwritingRepository:
+    db_session: Session
+
+    def list_ready_cases(self, *, limit: int) -> list[IssuanceCase]:
+        statement = (
+            select(IssuanceCase)
+            .where(IssuanceCase.status == CaseStatus.READY_FOR_UNDERWRITING)
+            .order_by(IssuanceCase.updated_at, IssuanceCase.id)
+            .limit(limit)
+        )
+        return list(self.db_session.exec(statement))
+
+    def update_case(
+        self,
+        issuance_case: IssuanceCase,
+        *,
+        carrier_code: str | None = None,
+        status: CaseStatus | None = None,
+        payment_status: str | None = None,
+    ) -> None:
+        issuance_case.updated_at = utc_now()
+        if carrier_code is not None:
+            issuance_case.carrier_code = carrier_code
+        if status is not None:
+            issuance_case.status = status
+        if payment_status is not None:
+            issuance_case.payment_status = payment_status
+        self.db_session.add(issuance_case)
