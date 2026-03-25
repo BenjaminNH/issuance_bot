@@ -100,9 +100,12 @@
    - 动画表情：`动画表情`，但当前仍落在文本消息分支
    - 文件：多行文本 `文件` + 文件名 + `微信电脑版`
 13. 当前已明确 `IssuanceCase` 最小字段缺口规则：
+   - 当前产品线：摩托车保险（`insurance_product_line = motorcycle`）
    - 必要材料：身份证（`id_card`）和行驶证（`vehicle_license`）
-   - 意外险金额默认 `200`，聊天明确出现 `100` 或 `200` 时覆盖默认值
+   - 意外险默认金额来自配置项 `ISSUANCE_BOT_DEFAULT_ACCIDENT_INSURANCE_AMOUNT`
+   - 聊天文本只要在“意外险”附近明确出现数值，就覆盖默认值，不再写死为 `100/200`
    - 交强险固定，不纳入字段缺口追踪
+   - 后续汽车保险应视为新的产品线规则扩展，不应直接复用当前摩托车规则
 
 ## 6. 关于微信 sender 字段
 
@@ -282,13 +285,14 @@ Pipeline 单次入口：
 2. 对已识别身份证等材料可创建最小 `IssuanceCase`
 3. 对已有 open case 的补资料消息会复用同一个 case
 4. 处理完成的 `InboundEvent` 会标记为 `processed_status=completed`
-5. `IssuanceCase` 字段缺口最小规则采用“身份证 + 行驶证”材料门槛，意外险金额默认 `200`，显式聊天金额可覆盖
-6. 已接入 `candidate_window` 与 OpenRouter LLM evaluator
-7. 当前候选触发中，“有效证照 OCR 命中”和“业务关键词命中”是并列信号
-8. 默认不会因为 LLM 失败而静默回退到规则版
-9. LLM 失败时会返回明确错误和 `fallback_preview`
-10. 只有显式允许时，才会回退到规则版
-11. `pipeline-sync-once` 可在单进程内串联微信同步、OCR、意图处理和邮件入库
+5. `IssuanceCase` 当前按摩托车产品线运行，字段缺口最小规则采用“身份证 + 行驶证”材料门槛
+6. 意外险默认金额已改为配置驱动，显式聊天金额提取不再写死为 `100/200`
+7. 已接入 `candidate_window` 与 OpenRouter LLM evaluator
+8. 当前候选触发中，“有效证照 OCR 命中”和“业务关键词命中”是并列信号
+9. 默认不会因为 LLM 失败而静默回退到规则版
+10. LLM 失败时会返回明确错误和 `fallback_preview`
+11. 只有显式允许时，才会回退到规则版
+12. `pipeline-sync-once` 可在单进程内串联微信同步、OCR、意图处理和邮件入库
 
 当前 LLM 联调结论：
 
