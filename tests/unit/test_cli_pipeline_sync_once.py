@@ -15,6 +15,7 @@ class _FakeContext:
             resolved_wechat_download_dir=base_dir / "var" / "downloads",
             resolved_wechat_screenshot_dir=base_dir / "var" / "screenshots",
             resolved_ocr_result_dir=base_dir / "var" / "ocr",
+            resolved_mail_dir=base_dir / "var" / "mail",
         )
         self.engine = object()
         self.initialized = False
@@ -60,11 +61,12 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
             return {"status": "completed"}
 
     class _FakePipelineWorker:
-        def __init__(self, *, channel_worker: object, ocr_worker: object, intent_worker: object) -> None:
+        def __init__(self, *, channel_worker: object, ocr_worker: object, intent_worker: object, mail_worker: object) -> None:
             captured["pipeline_workers"] = {
                 "channel_worker": channel_worker,
                 "ocr_worker": ocr_worker,
                 "intent_worker": intent_worker,
+                "mail_worker": mail_worker,
             }
 
         def run_once(self, *, ocr_limit: int, limit_sessions: int, window_size: int) -> dict[str, object]:
@@ -89,6 +91,7 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
     monkeypatch.setattr(cli, "ChannelIngestWorker", _FakeChannelWorker)
     monkeypatch.setattr(cli, "OcrWorker", _FakeOcrWorker)
     monkeypatch.setattr(cli, "IntentWorker", _FakeIntentWorker)
+    monkeypatch.setattr(cli, "MailIngestWorker", lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(cli, "PipelineWorker", _FakePipelineWorker)
     monkeypatch.setattr(cli, "session_scope", lambda engine: _FakeSessionScope(engine))
 
@@ -112,5 +115,6 @@ def test_cli_pipeline_sync_once_prints_worker_summary(monkeypatch, capsys, tmp_p
     assert exit_code == 0
     assert context.initialized is True
     assert captured["intent_worker_kwargs"]["db_session"] == "db-session"
+    assert captured["pipeline_workers"]["mail_worker"].db_session == "db-session"
     assert captured["pipeline_args"] == {"ocr_limit": 6, "limit_sessions": 5, "window_size": 15}
     assert payload["status"] == "completed"

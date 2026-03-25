@@ -21,6 +21,7 @@ class PipelineWorker:
     channel_worker: Any
     intent_worker: Any
     ocr_worker: Any | None = None
+    mail_worker: Any | None = None
 
     def run_once(
         self,
@@ -42,10 +43,19 @@ class PipelineWorker:
             limit_sessions=limit_sessions,
             window_size=window_size,
         )
+        if self.mail_worker is None:
+            mail_result: dict[str, object] = {
+                "worker": "mail_ingest_worker",
+                "status": "skipped",
+                "reason": "not_configured",
+            }
+        else:
+            mail_result = self.mail_worker.run_once()
         return {
             "worker": "pipeline_worker",
             "status": "completed",
             "channel": channel_result,
             "ocr": ocr_result,
             "intent": intent_result,
+            "mail": mail_result,
         }

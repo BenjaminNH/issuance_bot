@@ -265,6 +265,10 @@ def main(argv: list[str] | None = None) -> int:
                     llm_evaluator=llm_evaluator,
                     allow_rule_fallback_on_llm_error=bool(args.allow_rule_fallback),
                 ),
+                mail_worker=MailIngestWorker(
+                    db_session=db_session,
+                    settings=context.settings,
+                ),
             )
             result = worker.run_once(
                 ocr_limit=int(args.ocr_limit),
