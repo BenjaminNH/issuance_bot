@@ -92,13 +92,14 @@
 6. LLM 不按单条消息触发，而按“候选窗口”触发。
 7. `sender_name` 当前只能按 best-effort 处理，不能作为主流程依赖。
 8. Gmail OAuth 与 mailbox adapter 已迁入 `src/issuance_bot/adapters/mail/gmail/`，mail worker 已落在 `src/issuance_bot/app/workers/mail_worker.py`。
-9. 微信图片保存链路已经完成真实验证，当前稳定方案是：右键图片 -> 键盘选择 `另存为` -> 文件名框写入目标文件名 -> `Alt + D` 写入目标目录 -> 回车进入目录 -> `Alt + S` 保存。
-10. 微信图片现在可以直接保存到项目运行目录，不再把“先落桌面再搬运”作为主路径。
-11. 当前已验证的消息显示形态：
+9. Gmail 轮询结果现在可以通过 `mail-sync-once` 正式写入 `MailMessage / MailAttachment`，当前只做邮件与附件入库，`case_id` 仍为预留接口。
+10. 微信图片保存链路已经完成真实验证，当前稳定方案是：右键图片 -> 键盘选择 `另存为` -> 文件名框写入目标文件名 -> `Alt + D` 写入目标目录 -> 回车进入目录 -> `Alt + S` 保存。
+11. 微信图片现在可以直接保存到项目运行目录，不再把“先落桌面再搬运”作为主路径。
+12. 当前已验证的消息显示形态：
    - 图片：`图片`
    - 动画表情：`动画表情`，但当前仍落在文本消息分支
    - 文件：多行文本 `文件` + 文件名 + `微信电脑版`
-12. 当前已明确 `IssuanceCase` 最小字段缺口规则：
+13. 当前已明确 `IssuanceCase` 最小字段缺口规则：
    - 必要材料：身份证（`id_card`）和行驶证（`vehicle_license`）
    - 意外险金额默认 `200`，聊天明确出现 `100` 或 `200` 时覆盖默认值
    - 交强险固定，不纳入字段缺口追踪
@@ -185,11 +186,12 @@
 1. `src/` 骨架、配置、日志、SQLite 已完成
 2. `wechat_desktop` adapter 已迁移并完成真实会话验证
 3. `gmail` adapter、OAuth bootstrap、mail worker 已迁移并通过单元测试
-4. 微信监听底座已正式落入 `services/channel_listener.py` 与 `app/workers/channel_worker.py`
-5. 微信单次同步入口已可把新消息正式写入 `ChatSession / InboundEvent / MediaAsset`
-6. OCR 最小主链路已正式落入 `MediaAsset -> OcrResult / MediaAsset.ocr_status`
-7. `IntentRun + IssuanceCase` 最小骨架已落地
-8. 单进程 `pipeline_worker` 已可串联 `channel_ingest -> ocr -> intent`
+4. `mail-sync-once` 已可把 Gmail 下载结果正式写入 `MailMessage / MailAttachment`
+5. 微信监听底座已正式落入 `services/channel_listener.py` 与 `app/workers/channel_worker.py`
+6. 微信单次同步入口已可把新消息正式写入 `ChatSession / InboundEvent / MediaAsset`
+7. OCR 最小主链路已正式落入 `MediaAsset -> OcrResult / MediaAsset.ocr_status`
+8. `IntentRun + IssuanceCase` 最小骨架已落地
+9. 单进程 `pipeline_worker` 已可串联 `channel_ingest -> ocr -> intent -> mail`
 
 Gmail 初始化入口：
 
@@ -205,6 +207,11 @@ OCR 单次同步入口：
 
 1. 模块方式：`python -m issuance_bot.cli ocr-sync-once --limit 10`
 2. 安装脚本方式：`issuance-bot ocr-sync-once --limit 10`
+
+邮件单次同步入口：
+
+1. 模块方式：`python -m issuance_bot.cli mail-sync-once --max-results 25`
+2. 安装脚本方式：`issuance-bot mail-sync-once --max-results 25`
 
 Intent 单次同步入口：
 
@@ -246,6 +253,19 @@ Pipeline 单次入口：
 5. OCR 成功后会写 `OcrResult`，并回写 `MediaAsset.ocr_status=completed` 与 `doc_type`
 6. 若 OCR 失败，会把 `MediaAsset.ocr_status` 标记为 `failed`
 
+当前 Gmail / 邮件最小闭环文件：
+
+1. `src/issuance_bot/infra/db/repositories/mail_repository.py`
+2. `src/issuance_bot/services/mail_ingest.py`
+3. `src/issuance_bot/app/workers/mail_ingest_worker.py`
+
+当前 Gmail / 邮件已验证行为：
+
+1. `mail-sync-once` 会先执行 Gmail 单次轮询，再把邮件目录中的 `message.json` 与附件元数据写入 SQLite
+2. 当前已落两张表：`MailMessage` 与 `MailAttachment`
+3. 当前只做邮件与附件入库，`case_id` 仍保留为空，等待后续正式匹配规则
+4. 单进程 `pipeline_worker` 现在会在 `channel -> ocr -> intent` 后继续执行 `mail`
+
 当前 intent / case 最小闭环文件：
 
 1. `src/issuance_bot/infra/db/repositories/intent_repository.py`
@@ -263,12 +283,12 @@ Pipeline 单次入口：
 3. 对已有 open case 的补资料消息会复用同一个 case
 4. 处理完成的 `InboundEvent` 会标记为 `processed_status=completed`
 5. `IssuanceCase` 字段缺口最小规则采用“身份证 + 行驶证”材料门槛，意外险金额默认 `200`，显式聊天金额可覆盖
-5. 已接入 `candidate_window` 与 OpenRouter LLM evaluator
-6. 当前候选触发中，“有效证照 OCR 命中”和“业务关键词命中”是并列信号
-7. 默认不会因为 LLM 失败而静默回退到规则版
-8. LLM 失败时会返回明确错误和 `fallback_preview`
-9. 只有显式允许时，才会回退到规则版
-10. `pipeline-sync-once` 可在单进程内串联微信同步、OCR 和意图处理
+6. 已接入 `candidate_window` 与 OpenRouter LLM evaluator
+7. 当前候选触发中，“有效证照 OCR 命中”和“业务关键词命中”是并列信号
+8. 默认不会因为 LLM 失败而静默回退到规则版
+9. LLM 失败时会返回明确错误和 `fallback_preview`
+10. 只有显式允许时，才会回退到规则版
+11. `pipeline-sync-once` 可在单进程内串联微信同步、OCR、意图处理和邮件入库
 
 当前 LLM 联调结论：
 

@@ -187,6 +187,9 @@
 - Gmail mailbox adapter
 - mail worker
 - OAuth bootstrap 工具
+- `mail-sync-once` 邮件入库入口
+- `MailMessage / MailAttachment` SQLite 持久化骨架
+- 当前已能把 Gmail 轮询结果中的邮件元数据、附件元数据写入数据库
 
 ### 5.4 微信监听底座
 
@@ -260,7 +263,7 @@
 2. `IssuanceCase` 更完整的字段缺口判断与状态推进（当前已完成最小材料与意外险金额规则）
 3. OCR 失败后的 VLM 兜底
 4. 保险网站 adapter 正式实现
-5. Gmail 与 Case 的正式关联
+5. Gmail 与 Case 的正式关联（当前已完成邮件与附件入库，未完成正式匹配）
 6. 保单附件解析、解压、回传闭环
 7. Web UI
 8. Excel 台账
@@ -271,10 +274,9 @@
 
 1. 扩充 `IssuanceCase` 所需字段缺口判断
 2. 开始第一个保险网站 adapter
-3. 然后补 Gmail 到 Case 的闭环
-4. 然后补 Gmail 到 Case 的闭环
-5. 再补保单附件处理与回传
-6. 最后做 Web UI 与台账
+3. 补 Gmail 到 Case 的正式匹配规则
+4. 再补保单附件处理、解压和回传
+5. 最后做 Web UI 与台账
 
 ## 8. 当前命令入口
 
@@ -291,17 +293,21 @@
 
 - `issuance-bot ocr-sync-once --limit 10`
 
-### 8.4 Intent
+### 8.4 Gmail
+
+- `issuance-bot mail-sync-once --max-results 25`
+
+### 8.5 Intent
 
 - `issuance-bot intent-sync-once --limit-sessions 10 --window-size 20`
 - 若允许 LLM 失败后直接回退规则版：
   - `issuance-bot intent-sync-once --limit-sessions 10 --window-size 20 --allow-rule-fallback`
 
-### 8.5 Pipeline
+### 8.6 Pipeline
 
 - `issuance-bot pipeline-sync-once --session testbot`
 
-### 8.6 Gmail
+### 8.7 Gmail OAuth Bootstrap
 
 - `issuance-bot-gmail-oauth-bootstrap --help`
 

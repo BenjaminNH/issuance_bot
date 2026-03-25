@@ -1139,6 +1139,8 @@ issuance_bot/
 - 图片下载已采用真实验证过的 `另存为` 流程，直接落到项目运行目录
 - `ocr-sync-once` CLI 已落地，可手动处理待识别媒体
 - `MediaAsset -> OcrResult` 最小闭环已打通，当前主链路采用腾讯云 `ClassifyDetectOCR` 后接定向 OCR 接口
+- `mail-sync-once` CLI 已落地，可把 Gmail 下载结果中的邮件元数据、附件元数据写入 `MailMessage / MailAttachment`
+- 当前邮件层只做入库，不做正式 `case_id` 匹配
 
 ## 阶段 2：Case 编排主干
 
