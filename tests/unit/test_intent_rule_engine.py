@@ -66,8 +66,103 @@ def test_intent_rule_engine_creates_new_case_for_new_issuance_request(tmp_path: 
     assert intent_run.result_intent == IntentType.NEW_ISSUANCE_REQUEST
     assert issuance_case.status == CaseStatus.COLLECTING_MATERIALS
     assert issuance_case.customer_display_name == "刘湘林"
+    assert issuance_case.accident_insurance_amount == 200
+    assert issuance_case.accident_insurance_amount_source == "default"
+    assert issuance_case.required_fields_ready is False
+    assert issuance_case.received_materials_json == ["id_card"]
+    assert issuance_case.missing_materials_json == ["vehicle_license"]
     assert inbound_event is not None
     assert inbound_event.processed_status == ProcessingStatus.COMPLETED
+
+
+def test_intent_rule_engine_marks_case_ready_when_id_and_vehicle_license_are_present(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            InboundEvent(
+                id="evt-text-1",
+                session_id="wechat_desktop:testbot",
+                message_type="text",
+                text_preview="意外险100",
+                fingerprint="fp-text-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "text", "title": "意外险100", "window_index": 0},
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                message_type="image",
+                fingerprint="fp-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "image", "title": "图片", "window_index": 1},
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-img-2",
+                session_id="wechat_desktop:testbot",
+                message_type="image",
+                fingerprint="fp-2",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "image", "title": "图片", "window_index": 2},
+            )
+        )
+        session.add(
+            MediaAsset(
+                id="media-1",
+                event_id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                file_path="var/channel/downloads/id-card.jpg",
+                media_hash="hash-1",
+                ocr_status=OcrStatus.COMPLETED,
+                doc_type="id_card",
+            )
+        )
+        session.add(
+            MediaAsset(
+                id="media-2",
+                event_id="evt-img-2",
+                session_id="wechat_desktop:testbot",
+                file_path="var/channel/downloads/vehicle-license.jpg",
+                media_hash="hash-2",
+                ocr_status=OcrStatus.COMPLETED,
+                doc_type="vehicle_license",
+            )
+        )
+        session.add(
+            OcrResult(
+                id="ocr-1",
+                media_id="media-1",
+                provider="tencent_ocr",
+                doc_type="id_card",
+                fields_json={"Name": "刘湘林"},
+            )
+        )
+        session.add(
+            OcrResult(
+                id="ocr-2",
+                media_id="media-2",
+                provider="tencent_ocr",
+                doc_type="vehicle_license",
+                fields_json={"PlateNo": "粤B12345"},
+            )
+        )
+        session.commit()
+
+        engine = IntentRuleEngine(session)
+        summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
+
+        issuance_case = session.exec(select(IssuanceCase)).one()
+
+    assert summary["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value
+    assert issuance_case.status == CaseStatus.READY_FOR_UNDERWRITING
+    assert issuance_case.required_fields_ready is True
+    assert issuance_case.accident_insurance_amount == 100
+    assert issuance_case.accident_insurance_amount_source == "chat_explicit"
+    assert issuance_case.received_materials_json == ["id_card", "vehicle_license"]
+    assert issuance_case.missing_materials_json == []
 
 
 def test_intent_rule_engine_uses_existing_case_for_supplementary_material(tmp_path: Path) -> None:
@@ -78,6 +173,13 @@ def test_intent_rule_engine_uses_existing_case_for_supplementary_material(tmp_pa
                 id="case-1",
                 source_session_id="wechat_desktop:testbot",
                 status=CaseStatus.COLLECTING_MATERIALS,
+                required_materials_json=["id_card", "vehicle_license"],
+                received_materials_json=["id_card"],
+                missing_materials_json=["vehicle_license"],
+                accident_insurance_amount=100,
+                accident_insurance_amount_source="chat_explicit",
+                extracted_fields_json={"id_card": {"Name": "刘湘林"}},
+                field_sources_json={"material:id_card": "ocr"},
             )
         )
         session.add(
@@ -91,6 +193,36 @@ def test_intent_rule_engine_uses_existing_case_for_supplementary_material(tmp_pa
                 raw_payload={"type": "text", "title": "补一下资料", "window_index": 0},
             )
         )
+        session.add(
+            InboundEvent(
+                id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                message_type="image",
+                fingerprint="fp-2",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "image", "title": "图片", "window_index": 1},
+            )
+        )
+        session.add(
+            MediaAsset(
+                id="media-1",
+                event_id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                file_path="var/channel/downloads/vehicle-license.jpg",
+                media_hash="hash-1",
+                ocr_status=OcrStatus.COMPLETED,
+                doc_type="vehicle_license",
+            )
+        )
+        session.add(
+            OcrResult(
+                id="ocr-1",
+                media_id="media-1",
+                provider="tencent_ocr",
+                doc_type="vehicle_license",
+                fields_json={"PlateNo": "粤B12345"},
+            )
+        )
         session.commit()
 
         engine = IntentRuleEngine(session)
@@ -102,6 +234,12 @@ def test_intent_rule_engine_uses_existing_case_for_supplementary_material(tmp_pa
     assert summary["intent"] == IntentType.SUPPLEMENTARY_MATERIAL.value
     assert intent_run.case_id == "case-1"
     assert len(cases) == 1
+    assert cases[0].status == CaseStatus.READY_FOR_UNDERWRITING
+    assert cases[0].required_fields_ready is True
+    assert cases[0].received_materials_json == ["id_card", "vehicle_license"]
+    assert cases[0].missing_materials_json == []
+    assert cases[0].accident_insurance_amount == 100
+    assert cases[0].accident_insurance_amount_source == "chat_explicit"
 
 
 def test_intent_rule_engine_marks_casual_chat_without_creating_case(tmp_path: Path) -> None:

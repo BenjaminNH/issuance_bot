@@ -87,6 +87,14 @@ class IntentRepository:
         status: CaseStatus,
         customer_display_name: str | None,
         intent_confidence: float | None,
+        accident_insurance_amount: int = 200,
+        accident_insurance_amount_source: str = "default",
+        required_fields_ready: bool = False,
+        required_materials_json: list[str] | None = None,
+        received_materials_json: list[str] | None = None,
+        missing_materials_json: list[str] | None = None,
+        extracted_fields_json: dict[str, Any] | None = None,
+        field_sources_json: dict[str, Any] | None = None,
     ) -> IssuanceCase:
         now = utc_now()
         issuance_case = IssuanceCase(
@@ -95,6 +103,14 @@ class IntentRepository:
             status=status,
             customer_display_name=customer_display_name,
             intent_confidence=intent_confidence,
+            accident_insurance_amount=accident_insurance_amount,
+            accident_insurance_amount_source=accident_insurance_amount_source,
+            required_fields_ready=required_fields_ready,
+            required_materials_json=list(required_materials_json or []),
+            received_materials_json=list(received_materials_json or []),
+            missing_materials_json=list(missing_materials_json or []),
+            extracted_fields_json=dict(extracted_fields_json or {}),
+            field_sources_json=dict(field_sources_json or {}),
             updated_at=now,
         )
         self.db_session.add(issuance_case)
@@ -107,6 +123,14 @@ class IntentRepository:
         status: CaseStatus | None = None,
         intent_confidence: float | None = None,
         customer_display_name: str | None = None,
+        accident_insurance_amount: int | None = None,
+        accident_insurance_amount_source: str | None = None,
+        required_fields_ready: bool | None = None,
+        required_materials_json: list[str] | None = None,
+        received_materials_json: list[str] | None = None,
+        missing_materials_json: list[str] | None = None,
+        extracted_fields_json: dict[str, Any] | None = None,
+        field_sources_json: dict[str, Any] | None = None,
     ) -> None:
         issuance_case.updated_at = utc_now()
         if status is not None:
@@ -115,6 +139,22 @@ class IntentRepository:
             issuance_case.intent_confidence = intent_confidence
         if customer_display_name and not issuance_case.customer_display_name:
             issuance_case.customer_display_name = customer_display_name
+        if accident_insurance_amount is not None:
+            issuance_case.accident_insurance_amount = accident_insurance_amount
+        if accident_insurance_amount_source is not None:
+            issuance_case.accident_insurance_amount_source = accident_insurance_amount_source
+        if required_fields_ready is not None:
+            issuance_case.required_fields_ready = required_fields_ready
+        if required_materials_json is not None:
+            issuance_case.required_materials_json = list(required_materials_json)
+        if received_materials_json is not None:
+            issuance_case.received_materials_json = list(received_materials_json)
+        if missing_materials_json is not None:
+            issuance_case.missing_materials_json = list(missing_materials_json)
+        if extracted_fields_json is not None:
+            issuance_case.extracted_fields_json = dict(extracted_fields_json)
+        if field_sources_json is not None:
+            issuance_case.field_sources_json = dict(field_sources_json)
         self.db_session.add(issuance_case)
 
     def create_intent_run(
@@ -180,6 +220,14 @@ class IntentRepository:
         status: CaseStatus,
         customer_display_name: str | None,
         intent_confidence: float | None,
+        accident_insurance_amount: int = 200,
+        accident_insurance_amount_source: str = "default",
+        required_fields_ready: bool = False,
+        required_materials_json: list[str] | None = None,
+        received_materials_json: list[str] | None = None,
+        missing_materials_json: list[str] | None = None,
+        extracted_fields_json: dict[str, Any] | None = None,
+        field_sources_json: dict[str, Any] | None = None,
     ) -> IssuanceCase:
         return self.create_case(
             case_id=case_id,
@@ -187,4 +235,12 @@ class IntentRepository:
             status=status,
             customer_display_name=customer_display_name,
             intent_confidence=intent_confidence,
+            accident_insurance_amount=accident_insurance_amount,
+            accident_insurance_amount_source=accident_insurance_amount_source,
+            required_fields_ready=required_fields_ready,
+            required_materials_json=required_materials_json,
+            received_materials_json=received_materials_json,
+            missing_materials_json=missing_materials_json,
+            extracted_fields_json=extracted_fields_json,
+            field_sources_json=field_sources_json,
         )

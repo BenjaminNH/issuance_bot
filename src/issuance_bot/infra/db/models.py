@@ -78,7 +78,14 @@ class IssuanceCase(SQLModel, table=True):
     carrier_code: str | None = Field(default=None, index=True)
     customer_display_name: str | None = None
     intent_confidence: float | None = None
+    accident_insurance_amount: int = 200
+    accident_insurance_amount_source: str = "default"
     required_fields_ready: bool = False
+    required_materials_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    received_materials_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    missing_materials_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    extracted_fields_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    field_sources_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     payment_status: str = "unknown"
     delivery_status: str = "pending"
     created_at: datetime = Field(default_factory=utc_now)

@@ -11,6 +11,7 @@ from issuance_bot.domain.enums import CaseStatus, IntentType
 from issuance_bot.infra.db.models import InboundEvent, OcrResult
 from issuance_bot.infra.db.repositories import IntentRepository
 from issuance_bot.services.candidate_window import CandidateWindow, CandidateWindowBuilder
+from issuance_bot.services.case_requirements import CaseRequirementsBuilder
 
 ISSUANCE_KEYWORDS = (
     "出单",
@@ -70,12 +71,14 @@ class IntentRuleEngine:
     db_session: Session
     repository: IntentRepository = field(init=False)
     candidate_builder: CandidateWindowBuilder = field(init=False)
+    case_requirements_builder: CaseRequirementsBuilder = field(init=False)
     llm_evaluator: Any | None = None
     allow_rule_fallback_on_llm_error: bool = False
 
     def __post_init__(self) -> None:
         self.repository = IntentRepository(self.db_session)
         self.candidate_builder = CandidateWindowBuilder(self.db_session)
+        self.case_requirements_builder = CaseRequirementsBuilder()
 
     def process_session(self, *, session_id: str, window_size: int) -> dict[str, object]:
         window = self.candidate_builder.build_for_session(session_id=session_id, window_size=window_size)
@@ -99,6 +102,12 @@ class IntentRuleEngine:
         window_start = window.events[0].captured_at
         window_end = window.events[-1].captured_at
         prompt_excerpt = window.prompt_excerpt
+        case_requirements = self.case_requirements_builder.build(
+            events=window.events,
+            ocr_results=ocr_results,
+            existing_case=open_case,
+        )
+        customer_display_name = customer_display_name or case_requirements.customer_display_name
 
         case_id: str | None = None
         if decision.intent == IntentType.NEW_ISSUANCE_REQUEST:
@@ -106,17 +115,33 @@ class IntentRuleEngine:
             created_case = self.repository.create_issuance_case(
                 case_id=_stable_id("case", case_payload),
                 session_id=session_id,
-                status=CaseStatus.COLLECTING_MATERIALS,
+                status=CaseStatus.READY_FOR_UNDERWRITING if case_requirements.required_fields_ready else CaseStatus.COLLECTING_MATERIALS,
                 customer_display_name=customer_display_name,
                 intent_confidence=decision.confidence,
+                accident_insurance_amount=case_requirements.accident_insurance_amount,
+                accident_insurance_amount_source=case_requirements.accident_insurance_amount_source,
+                required_fields_ready=case_requirements.required_fields_ready,
+                required_materials_json=case_requirements.required_materials,
+                received_materials_json=case_requirements.received_materials,
+                missing_materials_json=case_requirements.missing_materials,
+                extracted_fields_json=case_requirements.extracted_fields,
+                field_sources_json=case_requirements.field_sources,
             )
             case_id = created_case.id
         elif decision.intent == IntentType.SUPPLEMENTARY_MATERIAL and open_case is not None:
             self.repository.update_case(
                 open_case,
-                status=CaseStatus.COLLECTING_MATERIALS,
+                status=CaseStatus.READY_FOR_UNDERWRITING if case_requirements.required_fields_ready else CaseStatus.COLLECTING_MATERIALS,
                 intent_confidence=decision.confidence,
                 customer_display_name=customer_display_name,
+                accident_insurance_amount=case_requirements.accident_insurance_amount,
+                accident_insurance_amount_source=case_requirements.accident_insurance_amount_source,
+                required_fields_ready=case_requirements.required_fields_ready,
+                required_materials_json=case_requirements.required_materials,
+                received_materials_json=case_requirements.received_materials,
+                missing_materials_json=case_requirements.missing_materials,
+                extracted_fields_json=case_requirements.extracted_fields,
+                field_sources_json=case_requirements.field_sources,
             )
             case_id = open_case.id
 
