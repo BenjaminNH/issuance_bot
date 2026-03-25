@@ -147,6 +147,15 @@
 - 规则驱动的 `IntentRun`
 - 最小 `IssuanceCase` 创建 / 复用
 - 单进程一次执行 pipeline：`channel_ingest -> ocr -> intent`
+- 已接入候选窗口构建器与 OpenRouter LLM evaluator
+- LLM 失败时默认进入“待确认回退”状态，不静默回退到规则版
+
+候选窗口升级约束：
+
+- 本项目面对的群聊大多是专门的出单群
+- 因此“有效证照 OCR 命中”与“业务关键词命中”应视为并列触发信号
+- 不能把“先出现关键词”当成材料进入业务判断的前置条件
+- 只要识别到身份证、行驶证、驾驶证等有效证照材料，即使聊天文本没有明显关键词，也应进入候选窗口分析
 
 ## 5. 当前已完成部分
 
@@ -221,6 +230,10 @@
   - `new_issuance_request`
   - `supplementary_material`
   - `casual_chat`
+- 候选窗口构建器
+- OpenRouter LLM evaluator 最小接入
+- LLM 失败时返回明确错误和 `fallback_preview`
+- 显式允许后才会回退到规则版
 - Intent 单次入口：
   - `issuance-bot intent-sync-once --limit-sessions 10 --window-size 20`
 
@@ -238,7 +251,7 @@
 
 ## 6. 当前尚未完成部分
 
-1. `IntentRun` 从纯规则升级到“规则 + LLM 候选窗口”
+1. `IntentRun` 从最小规则版升级到更完整的“候选窗口 + LLM”版
 2. `IssuanceCase` 更完整的字段缺口判断与状态推进
 3. OCR 失败后的 VLM 兜底
 4. 保险网站 adapter 正式实现
@@ -251,9 +264,9 @@
 
 建议按以下顺序继续：
 
-1. 把 `intent_run` 从规则版升级为“候选窗口 + LLM”版
-2. 扩充 `IssuanceCase` 所需字段缺口判断
-3. 开始第一个保险网站 adapter
+1. 扩充 `IssuanceCase` 所需字段缺口判断
+2. 开始第一个保险网站 adapter
+3. 然后补 Gmail 到 Case 的闭环
 4. 然后补 Gmail 到 Case 的闭环
 5. 再补保单附件处理与回传
 6. 最后做 Web UI 与台账
@@ -276,6 +289,8 @@
 ### 8.4 Intent
 
 - `issuance-bot intent-sync-once --limit-sessions 10 --window-size 20`
+- 若允许 LLM 失败后直接回退规则版：
+  - `issuance-bot intent-sync-once --limit-sessions 10 --window-size 20 --allow-rule-fallback`
 
 ### 8.5 Pipeline
 
@@ -302,3 +317,4 @@
 3. 默认把监听、事件、OCR 视为独立可复用底座
 4. 当前已经有单进程最小 pipeline，可优先在这条主线上继续扩保险业务编排
 5. 若要改当前分层，先对照主设计文档确认是不是破坏了“可复用微信监听底座”这个目标
+6. 候选窗口实现时，默认把“有效证照 OCR 命中”和“关键词命中”视为并列入口，而不是关键词优先

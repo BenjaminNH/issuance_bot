@@ -258,7 +258,18 @@ Pipeline 单次入口：
 2. 对已识别身份证等材料可创建最小 `IssuanceCase`
 3. 对已有 open case 的补资料消息会复用同一个 case
 4. 处理完成的 `InboundEvent` 会标记为 `processed_status=completed`
-5. `pipeline-sync-once` 可在单进程内串联微信同步、OCR 和意图处理
+5. 已接入 `candidate_window` 与 OpenRouter LLM evaluator
+6. 当前候选触发中，“有效证照 OCR 命中”和“业务关键词命中”是并列信号
+7. 默认不会因为 LLM 失败而静默回退到规则版
+8. LLM 失败时会返回明确错误和 `fallback_preview`
+9. 只有显式允许时，才会回退到规则版
+10. `pipeline-sync-once` 可在单进程内串联微信同步、OCR 和意图处理
+
+当前 LLM 联调结论：
+
+1. OpenRouter 官方兼容接口 `/api/v1/chat/completions` 已完成真实调用验证
+2. 用户最初口头给出的 `mimo-v2-pro` 在真实 API 中返回 invalid model ID
+3. 当前已用 `xiaomi/mimo-v2-pro` 完成真实冒烟验证
 
 ## 11. 风险提醒
 
