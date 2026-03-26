@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from issuance_bot.adapters.carrier.bpic_motor.adapter import BpicMotorAdapter, _classify_page_state
+from issuance_bot.adapters.carrier.bpic_motor.adapter import (
+    BpicMotorAdapter,
+    _analyze_storage_state_dependencies,
+    _classify_page_state,
+)
 from issuance_bot.domain.enums import CaseStatus
 from issuance_bot.infra.db.models import IssuanceCase
 from issuance_bot.infra.settings import AppSettings
@@ -123,3 +127,35 @@ def test_bpic_motor_page_classifier_prefers_login_prompt_over_workbench() -> Non
     )
 
     assert state == "login_required"
+
+
+def test_bpic_motor_storage_state_analysis_surfaces_auth_candidates() -> None:
+    analysis = _analyze_storage_state_dependencies(
+        {
+            "cookies": [
+                {"name": "JSESSIONID", "expires": -1},
+                {"name": "theme", "expires": 1893456000},
+                {"name": "authToken", "expires": 1893456000},
+            ],
+            "origins": [
+                {
+                    "origin": "https://biz.bpic.com.cn",
+                    "localStorage": [
+                        {"name": "userInfo", "value": "{}"},
+                        {"name": "theme", "value": "light"},
+                    ],
+                }
+            ],
+        },
+        validation_route="https://biz.bpic.com.cn/motor/pspcc/app/#/proposal/proposalnew/",
+        replay_check={"proposal_page_state": "workbench_ready"},
+    )
+
+    assert analysis["cookies"]["auth_candidate_names"] == ["JSESSIONID", "authToken"]
+    assert analysis["origins"]["auth_candidate_keys"]["https://biz.bpic.com.cn"] == ["userInfo"]
+    assert analysis["recommended_persistence"]["must_save"] == [
+        "storage_state.cookies",
+        "storage_state.origins.localStorage",
+        "browser_profile_dir",
+    ]
+    assert analysis["recommended_persistence"]["preferred_reuse_mode"] == "storage_state_only"

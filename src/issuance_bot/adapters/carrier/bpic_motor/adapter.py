@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, Playwright, sync_playwright
 
 from issuance_bot.adapters.carrier import (
     LoginBootstrapResult,
@@ -29,6 +29,7 @@ BPIC_REQUIRED_CASE_FIELDS = (
     "vehicle_license",
 )
 HK_TZ = timezone(timedelta(hours=8))
+AUTH_ARTIFACT_TOKENS = ("auth", "token", "session", "login", "ticket", "sso", "jwt", "sid", "user")
 
 
 def _page_text_sample(page: Page, *, limit: int = 4000) -> str:
@@ -93,6 +94,80 @@ def _decode_data_url(data_url: str) -> bytes:
 
 def _path_text(path: Path | None) -> str | None:
     return str(path) if path is not None else None
+
+
+def _looks_auth_related(name: str) -> bool:
+    normalized = name.lower()
+    return any(token in normalized for token in AUTH_ARTIFACT_TOKENS)
+
+
+def _analyze_storage_state_dependencies(
+    storage_state: dict[str, Any],
+    *,
+    validation_route: str,
+    replay_check: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    cookies = storage_state.get("cookies", []) if isinstance(storage_state, dict) else []
+    origins = storage_state.get("origins", []) if isinstance(storage_state, dict) else []
+
+    cookie_names = sorted(
+        item["name"]
+        for item in cookies
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
+    )
+    session_cookie_names = sorted(
+        item["name"]
+        for item in cookies
+        if isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and item["name"]
+        and item.get("expires") in {-1, None}
+    )
+    auth_candidate_names = sorted(name for name in cookie_names if _looks_auth_related(name))
+
+    local_storage_keys_by_origin: dict[str, list[str]] = {}
+    auth_candidate_keys: dict[str, list[str]] = {}
+    for origin_item in origins:
+        if not isinstance(origin_item, dict):
+            continue
+        origin = origin_item.get("origin")
+        local_storage_items = origin_item.get("localStorage", [])
+        if not isinstance(origin, str) or not origin:
+            continue
+        keys = sorted(
+            entry["name"]
+            for entry in local_storage_items
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]
+        )
+        local_storage_keys_by_origin[origin] = keys
+        auth_keys = [key for key in keys if _looks_auth_related(key)]
+        if auth_keys:
+            auth_candidate_keys[origin] = auth_keys
+
+    return {
+        "cookies": {
+            "all_names": cookie_names,
+            "session_cookie_names": session_cookie_names,
+            "auth_candidate_names": auth_candidate_names,
+        },
+        "origins": {
+            "local_storage_keys": local_storage_keys_by_origin,
+            "auth_candidate_keys": auth_candidate_keys,
+        },
+        "recommended_persistence": {
+            "must_save": [
+                "storage_state.cookies",
+                "storage_state.origins.localStorage",
+                "browser_profile_dir",
+            ],
+            "validation_route": validation_route,
+            "preferred_reuse_mode": (
+                "storage_state_only"
+                if replay_check and replay_check.get("proposal_page_state") == "workbench_ready"
+                else "profile_plus_storage_state"
+            ),
+        },
+    }
 
 
 @dataclass(slots=True)
@@ -228,10 +303,11 @@ class BpicMotorAdapter:
                 initial_probe = self._probe_workbench(context)
                 if initial_probe["proposal_page_state"] == "workbench_ready":
                     storage_state = context.storage_state(path=str(self.storage_state_path))
+                    replay_check = self._probe_storage_state_replay(playwright)
                     self._write_storage_state_summary(
                         storage_state=storage_state,
                         output_path=bootstrap_state_path,
-                        extra_diagnostics=initial_probe,
+                        extra_diagnostics={**initial_probe, "storage_state_replay": replay_check},
                     )
                     return LoginBootstrapResult(
                         status="authenticated",
@@ -240,6 +316,7 @@ class BpicMotorAdapter:
                         diagnostics={
                             "browser_profile_dir": str(self.browser_profile_dir),
                             "bootstrap_state_path": str(bootstrap_state_path),
+                            "storage_state_replay": replay_check,
                             **initial_probe,
                         },
                     )
@@ -273,10 +350,11 @@ class BpicMotorAdapter:
                     latest_probe = self._probe_workbench(context)
                     if latest_probe["proposal_page_state"] == "workbench_ready":
                         storage_state = context.storage_state(path=str(self.storage_state_path))
+                        replay_check = self._probe_storage_state_replay(playwright)
                         self._write_storage_state_summary(
                             storage_state=storage_state,
                             output_path=bootstrap_state_path,
-                            extra_diagnostics={**qr_meta, **latest_probe},
+                            extra_diagnostics={**qr_meta, **latest_probe, "storage_state_replay": replay_check},
                         )
                         return LoginBootstrapResult(
                             status="authenticated",
@@ -288,6 +366,7 @@ class BpicMotorAdapter:
                             diagnostics={
                                 "browser_profile_dir": str(self.browser_profile_dir),
                                 "bootstrap_state_path": str(bootstrap_state_path),
+                                "storage_state_replay": replay_check,
                                 **qr_meta,
                                 **latest_probe,
                             },
@@ -423,6 +502,27 @@ class BpicMotorAdapter:
         finally:
             probe_page.close()
 
+    def _probe_storage_state_replay(self, playwright: Playwright) -> dict[str, Any]:
+        assert self.storage_state_path is not None
+        if not self.storage_state_path.exists():
+            return {
+                "status": "missing_storage_state",
+                "proposal_page_state": "missing_storage_state",
+            }
+
+        browser = playwright.firefox.launch(headless=True)
+        try:
+            replay_context = browser.new_context(storage_state=str(self.storage_state_path), viewport={"width": 1600, "height": 1400})
+            try:
+                return {
+                    "status": "completed",
+                    **self._probe_workbench(replay_context),
+                }
+            finally:
+                replay_context.close()
+        finally:
+            browser.close()
+
     def _write_storage_state_summary(
         self,
         *,
@@ -444,9 +544,17 @@ class BpicMotorAdapter:
         payload = {
             "generated_at": datetime.now(tz=HK_TZ).isoformat(),
             "storage_state_path": _path_text(self.storage_state_path),
+            "browser_profile_dir": _path_text(self.browser_profile_dir),
             "cookie_count": len(cookies),
             "origin_count": len(origins),
             "earliest_cookie_expiry": earliest_cookie_expiry,
+            "dependency_analysis": _analyze_storage_state_dependencies(
+                storage_state,
+                validation_route=_proposalnew_url(self.base_url or ""),
+                replay_check=extra_diagnostics.get("storage_state_replay")
+                if isinstance(extra_diagnostics.get("storage_state_replay"), dict)
+                else None,
+            ),
             "diagnostics": extra_diagnostics,
         }
         output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
