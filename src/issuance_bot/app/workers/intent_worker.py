@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 from sqlmodel import Session
 
+from issuance_bot.app.workers.heartbeat import (
+    WorkerHeartbeatRecorder,
+    default_worker_host_name,
+    default_worker_run_id,
+)
 from issuance_bot.adapters.llm.openrouter import OpenRouterChatAdapter
 from issuance_bot.infra.db.repositories import IntentRepository
 from issuance_bot.infra.settings import AppSettings, load_settings
@@ -72,27 +77,50 @@ class IntentWorker:
     settings: AppSettings | None = None
     llm_evaluator: Any | None = None
     allow_rule_fallback_on_llm_error: bool = False
+    heartbeat_host_name: str = field(default_factory=default_worker_host_name)
+    heartbeat_run_id: str = field(default_factory=default_worker_run_id)
 
     def run_once(self, *, limit_sessions: int, window_size: int) -> dict[str, Any]:
-        repository = IntentRepository(self.db_session)
-        session_ids = repository.list_pending_session_ids(limit=limit_sessions)
-        engine = IntentRuleEngine(
+        heartbeat = WorkerHeartbeatRecorder(
             self.db_session,
-            settings=self.settings or load_settings(),
-            llm_evaluator=self.llm_evaluator,
-            allow_rule_fallback_on_llm_error=self.allow_rule_fallback_on_llm_error,
+            worker_type="intent_worker",
+            worker_key="intent_worker",
+            host_name=self.heartbeat_host_name,
+            run_id=self.heartbeat_run_id,
         )
+        heartbeat.mark_running(current_stage="selecting")
+        try:
+            repository = IntentRepository(self.db_session)
+            session_ids = repository.list_pending_session_ids(limit=limit_sessions)
+            engine = IntentRuleEngine(
+                self.db_session,
+                settings=self.settings or load_settings(),
+                llm_evaluator=self.llm_evaluator,
+                allow_rule_fallback_on_llm_error=self.allow_rule_fallback_on_llm_error,
+            )
 
-        results = [engine.process_session(session_id=session_id, window_size=window_size) for session_id in session_ids]
-        processed_count = sum(
-            1
-            for result in results
-            if result.get("status") in {"processed", "processed_with_rule_fallback"}
-        )
-        return {
-            "worker": "intent_worker",
-            "status": "completed",
-            "selected_count": len(session_ids),
-            "processed_count": processed_count,
-            "results": results,
-        }
+            results = [engine.process_session(session_id=session_id, window_size=window_size) for session_id in session_ids]
+            processed_count = sum(
+                1
+                for result in results
+                if result.get("status") in {"processed", "processed_with_rule_fallback"}
+            )
+            summary = {
+                "worker": "intent_worker",
+                "status": "completed",
+                "selected_count": len(session_ids),
+                "processed_count": processed_count,
+                "results": results,
+            }
+            heartbeat.mark_idle(
+                processed_count=processed_count,
+                backlog_count=max(len(session_ids) - processed_count, 0),
+                diagnostics_json={
+                    "selected_count": len(session_ids),
+                    "result_statuses": [str(result.get("status")) for result in results],
+                },
+            )
+            return summary
+        except Exception as exc:
+            heartbeat.mark_degraded(error_summary=str(exc), current_stage="evaluating")
+            raise

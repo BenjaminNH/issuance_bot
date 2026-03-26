@@ -178,23 +178,49 @@ class IntentRepository:
         window_end: datetime,
         trigger_reason: str,
         result_intent: IntentType,
+        execution_status: str = "completed",
+        used_rule_fallback: bool = False,
         confidence: float | None,
         prompt_excerpt: str | None,
+        llm_error: str | None = None,
+        fallback_preview_json: dict[str, Any] | None = None,
     ) -> IntentRun:
         resolved_run_id = intent_run_id or run_id
         if not resolved_run_id:
             raise ValueError("intent_run_id or run_id is required")
-        run = IntentRun(
-            id=resolved_run_id,
-            session_id=session_id,
-            case_id=case_id,
-            window_start=window_start,
-            window_end=window_end,
-            trigger_reason=trigger_reason,
-            result_intent=result_intent,
-            confidence=confidence,
-            prompt_excerpt=prompt_excerpt,
-        )
+        now = utc_now()
+        run = self.db_session.get(IntentRun, resolved_run_id)
+        if run is None:
+            run = IntentRun(
+                id=resolved_run_id,
+                session_id=session_id,
+                case_id=case_id,
+                window_start=window_start,
+                window_end=window_end,
+                trigger_reason=trigger_reason,
+                result_intent=result_intent,
+                execution_status=execution_status,
+                used_rule_fallback=used_rule_fallback,
+                confidence=confidence,
+                prompt_excerpt=prompt_excerpt,
+                llm_error=llm_error,
+                fallback_preview_json=dict(fallback_preview_json or {}) or None,
+                updated_at=now,
+            )
+        else:
+            run.session_id = session_id
+            run.case_id = case_id
+            run.window_start = window_start
+            run.window_end = window_end
+            run.trigger_reason = trigger_reason
+            run.result_intent = result_intent
+            run.execution_status = execution_status
+            run.used_rule_fallback = used_rule_fallback
+            run.confidence = confidence
+            run.prompt_excerpt = prompt_excerpt
+            run.llm_error = llm_error
+            run.fallback_preview_json = dict(fallback_preview_json or {}) or None
+            run.updated_at = now
         self.db_session.add(run)
         return run
 

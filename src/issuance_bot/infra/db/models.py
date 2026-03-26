@@ -96,9 +96,14 @@ class IntentRun(SQLModel, table=True):
     window_end: datetime = Field(index=True)
     trigger_reason: str
     result_intent: IntentType = Field(default=IntentType.UNKNOWN, index=True)
+    execution_status: str = Field(default="completed", index=True)
+    used_rule_fallback: bool = False
     confidence: float | None = None
     prompt_excerpt: str | None = Field(default=None, sa_column=Column(Text))
+    llm_error: str | None = Field(default=None, sa_column=Column(Text))
+    fallback_preview_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class IssuanceCase(SQLModel, table=True):
@@ -132,3 +137,22 @@ class AuditLog(SQLModel, table=True):
     summary: str = Field(sa_column=Column(Text))
     payload_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class WorkerHeartbeat(SQLModel, table=True):
+    worker_key: str = Field(primary_key=True, max_length=128)
+    worker_type: str = Field(index=True)
+    host_name: str = Field(index=True)
+    run_id: str = Field(index=True)
+    status: str = Field(default="starting", index=True)
+    current_stage: str | None = None
+    current_object_id: str | None = None
+    last_seen_at: datetime = Field(default_factory=utc_now, index=True)
+    last_success_at: datetime | None = Field(default=None, index=True)
+    last_error_at: datetime | None = Field(default=None, index=True)
+    last_error_summary: str | None = Field(default=None, sa_column=Column(Text))
+    backlog_count: int = 0
+    processed_count: int = 0
+    diagnostics_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)

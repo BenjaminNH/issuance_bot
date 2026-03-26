@@ -6,7 +6,7 @@ from sqlmodel import Session
 
 from issuance_bot.app.workers.underwriting_worker import UnderwritingWorker
 from issuance_bot.domain.enums import CaseStatus
-from issuance_bot.infra.db.models import IssuanceCase
+from issuance_bot.infra.db.models import IssuanceCase, WorkerHeartbeat
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 
@@ -70,11 +70,15 @@ def test_underwriting_worker_marks_missing_carrier_as_needs_review(tmp_path: Pat
         summary = worker.run_once(limit_cases=5)
 
         refreshed_case = session.get(IssuanceCase, "case-1")
+        heartbeat = session.get(WorkerHeartbeat, "underwriting_worker")
 
     assert summary["selected_count"] == 1
     assert summary["results"][0]["status"] == "needs_human_review"
     assert refreshed_case is not None
     assert refreshed_case.status == CaseStatus.NEEDS_HUMAN_REVIEW
+    assert heartbeat is not None
+    assert heartbeat.status == "idle"
+    assert heartbeat.backlog_count == 1
 
 
 def test_underwriting_worker_blocks_when_adapter_session_is_unavailable(tmp_path: Path) -> None:
@@ -98,12 +102,16 @@ def test_underwriting_worker_blocks_when_adapter_session_is_unavailable(tmp_path
         summary = worker.run_once(limit_cases=5)
 
         refreshed_case = session.get(IssuanceCase, "case-1")
+        heartbeat = session.get(WorkerHeartbeat, "underwriting_worker")
 
     assert summary["results"][0]["status"] == "blocked"
     assert summary["results"][0]["session_status"] == "not_configured"
     assert refreshed_case is not None
     assert refreshed_case.status == CaseStatus.READY_FOR_UNDERWRITING
     assert refreshed_case.carrier_code == "bpic_motor"
+    assert heartbeat is not None
+    assert heartbeat.status == "idle"
+    assert heartbeat.backlog_count == 1
 
 
 def test_underwriting_worker_resets_case_when_submission_not_implemented(tmp_path: Path) -> None:
@@ -127,8 +135,11 @@ def test_underwriting_worker_resets_case_when_submission_not_implemented(tmp_pat
         summary = worker.run_once(limit_cases=5)
 
         refreshed_case = session.get(IssuanceCase, "case-1")
+        heartbeat = session.get(WorkerHeartbeat, "underwriting_worker")
 
     assert summary["results"][0]["status"] == "not_implemented"
     assert refreshed_case is not None
     assert refreshed_case.status == CaseStatus.READY_FOR_UNDERWRITING
     assert refreshed_case.carrier_code == "bpic_motor"
+    assert heartbeat is not None
+    assert heartbeat.status == "idle"

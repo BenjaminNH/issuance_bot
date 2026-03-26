@@ -6,7 +6,7 @@ from sqlmodel import Session
 
 from issuance_bot.app.workers.intent_worker import IntentWorker
 from issuance_bot.domain.enums import OcrStatus, ProcessingStatus
-from issuance_bot.infra.db.models import ChatSession, InboundEvent, MediaAsset, OcrResult
+from issuance_bot.infra.db.models import ChatSession, InboundEvent, MediaAsset, OcrResult, WorkerHeartbeat
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 
@@ -56,7 +56,12 @@ def test_intent_worker_processes_pending_sessions(tmp_path: Path) -> None:
 
         worker = IntentWorker(db_session=session)
         summary = worker.run_once(limit_sessions=10, window_size=20)
+        heartbeat = session.get(WorkerHeartbeat, "intent_worker")
 
     assert summary["status"] == "completed"
     assert summary["selected_count"] == 1
     assert summary["results"][0]["intent"] == "new_issuance_request"
+    assert heartbeat is not None
+    assert heartbeat.status == "idle"
+    assert heartbeat.processed_count == 1
+    assert heartbeat.backlog_count == 0

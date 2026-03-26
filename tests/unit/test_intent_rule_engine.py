@@ -64,6 +64,9 @@ def test_intent_rule_engine_creates_new_case_for_new_issuance_request(tmp_path: 
     assert summary["status"] == "processed"
     assert summary["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value
     assert intent_run.result_intent == IntentType.NEW_ISSUANCE_REQUEST
+    assert intent_run.execution_status == "completed"
+    assert intent_run.used_rule_fallback is False
+    assert intent_run.llm_error is None
     assert issuance_case.status == CaseStatus.COLLECTING_MATERIALS
     assert issuance_case.insurance_product_line == "motorcycle"
     assert issuance_case.customer_display_name == "刘湘林"
@@ -235,6 +238,7 @@ def test_intent_rule_engine_uses_existing_case_for_supplementary_material(tmp_pa
 
     assert summary["intent"] == IntentType.SUPPLEMENTARY_MATERIAL.value
     assert intent_run.case_id == "case-1"
+    assert intent_run.execution_status == "completed"
     assert len(cases) == 1
     assert cases[0].status == CaseStatus.READY_FOR_UNDERWRITING
     assert cases[0].insurance_product_line == "motorcycle"
@@ -317,6 +321,7 @@ def test_intent_rule_engine_marks_casual_chat_without_creating_case(tmp_path: Pa
 
     assert summary["intent"] == IntentType.CASUAL_CHAT.value
     assert intent_run.result_intent == IntentType.CASUAL_CHAT
+    assert intent_run.execution_status == "completed"
     assert cases == []
     assert inbound_event is not None
     assert inbound_event.processed_status == ProcessingStatus.COMPLETED
@@ -365,13 +370,17 @@ def test_intent_rule_engine_requires_confirmation_before_rule_fallback(tmp_path:
         engine = IntentRuleEngine(session, llm_evaluator=_ExplodingEvaluator())
         summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
 
-        intent_runs = list(session.exec(select(IntentRun)))
+        intent_run = session.exec(select(IntentRun)).one()
         inbound_event = session.get(InboundEvent, "evt-img-1")
 
     assert summary["status"] == "llm_confirmation_required"
     assert summary["fallback_preview"]["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value
     assert "openrouter timeout" in summary["llm_error"]
-    assert intent_runs == []
+    assert intent_run.result_intent == IntentType.UNKNOWN
+    assert intent_run.execution_status == "llm_confirmation_required"
+    assert intent_run.used_rule_fallback is False
+    assert "openrouter timeout" in str(intent_run.llm_error)
+    assert intent_run.fallback_preview_json == summary["fallback_preview"]
     assert inbound_event is not None
     assert inbound_event.processed_status == ProcessingStatus.PENDING
 
@@ -420,3 +429,11 @@ def test_intent_rule_engine_can_fallback_to_rules_after_explicit_confirmation(tm
 
     assert summary["status"] == "processed_with_rule_fallback"
     assert summary["intent"] == IntentType.NEW_ISSUANCE_REQUEST.value
+
+    with _build_session(tmp_path) as verification_session:
+        intent_run = verification_session.exec(select(IntentRun)).one()
+
+    assert intent_run.execution_status == "rule_fallback"
+    assert intent_run.used_rule_fallback is True
+    assert "openrouter timeout" in str(intent_run.llm_error)
+    assert intent_run.fallback_preview_json is not None

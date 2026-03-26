@@ -4,7 +4,7 @@ from pathlib import Path
 
 from sqlmodel import Session
 
-from issuance_bot.infra.db.models import MediaAsset
+from issuance_bot.infra.db.models import MediaAsset, WorkerHeartbeat
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 from issuance_bot.app.workers.ocr_worker import OcrWorker, worker_summary
@@ -72,11 +72,15 @@ def test_ocr_worker_processes_pending_media(tmp_path: Path) -> None:
             raw_result_dir=tmp_path / "ocr-results",
         )
         summary = worker.run_once(limit=10)
+        heartbeat = session.get(WorkerHeartbeat, "ocr_worker")
 
     assert summary["status"] == "completed"
     assert summary["processed_count"] == 1
     assert summary["selected_count"] == 1
     assert summary["results"][0]["status"] == "processed"
+    assert heartbeat is not None
+    assert heartbeat.status == "idle"
+    assert heartbeat.processed_count == 1
 
 
 def test_ocr_worker_continues_after_single_media_failure(tmp_path: Path) -> None:
@@ -115,6 +119,7 @@ def test_ocr_worker_continues_after_single_media_failure(tmp_path: Path) -> None
 
         first_media = session.get(MediaAsset, "media-1")
         second_media = session.get(MediaAsset, "media-2")
+        heartbeat = session.get(WorkerHeartbeat, "ocr_worker")
 
     assert summary["selected_count"] == 2
     assert summary["processed_count"] == 1
@@ -122,6 +127,10 @@ def test_ocr_worker_continues_after_single_media_failure(tmp_path: Path) -> None
     assert summary["results"][1]["status"] == "processed"
     assert first_media is not None and first_media.ocr_status.value == "failed"
     assert second_media is not None and second_media.ocr_status.value == "completed"
+    assert heartbeat is not None
+    assert heartbeat.status == "idle"
+    assert heartbeat.processed_count == 1
+    assert heartbeat.backlog_count == 1
 
 
 def test_ocr_worker_summary_flags_unsupported_provider() -> None:

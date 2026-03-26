@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 
 from issuance_bot.app.workers.mail_ingest_worker import MailIngestWorker
 from issuance_bot.domain.enums import ProcessingStatus
-from issuance_bot.infra.db.models import MailAttachment, MailMessage
+from issuance_bot.infra.db.models import MailAttachment, MailMessage, WorkerHeartbeat
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 from issuance_bot.services.mail_ingest import MailIngestService
@@ -127,8 +127,12 @@ def test_mail_ingest_worker_polls_and_persists(tmp_path: Path) -> None:
         summary = worker.run_once(max_results=10)
 
         messages = list(session.exec(select(MailMessage)))
+        heartbeat = session.get(WorkerHeartbeat, "mail_ingest_worker")
 
     assert summary["status"] == "completed"
     assert summary["poll"]["processed_count"] == 1
     assert summary["ingest"][0]["status"] == "processed"
     assert len(messages) == 1
+    assert heartbeat is not None
+    assert heartbeat.status == "idle"
+    assert heartbeat.processed_count == 1

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlmodel import Session
 
+from issuance_bot.app.workers.heartbeat import (
+    WorkerHeartbeatRecorder,
+    default_worker_host_name,
+    default_worker_run_id,
+)
 from issuance_bot.adapters.carrier.bpic_motor import BpicMotorAdapter
 from issuance_bot.adapters.carrier.base import CarrierAdapter
 from issuance_bot.domain.enums import CaseStatus
@@ -45,22 +50,45 @@ class UnderwritingWorker:
     db_session: Session
     settings: AppSettings | None = None
     carrier_adapters: dict[str, Any] | None = None
+    heartbeat_host_name: str = field(default_factory=default_worker_host_name)
+    heartbeat_run_id: str = field(default_factory=default_worker_run_id)
 
     def run_once(self, *, limit_cases: int) -> dict[str, object]:
-        repository = UnderwritingRepository(self.db_session)
-        app_settings = self.settings or load_settings()
-        adapters = self.carrier_adapters or build_carrier_adapters(app_settings)
-        cases = repository.list_ready_cases(limit=limit_cases)
-        results = [self._process_case(case=case, repository=repository, adapters=adapters) for case in cases]
-        self.db_session.commit()
-        processed_count = sum(1 for result in results if result["status"] in {"submitted", "awaiting_payment"})
-        return {
-            "worker": "underwriting_worker",
-            "status": "completed",
-            "selected_count": len(cases),
-            "processed_count": processed_count,
-            "results": results,
-        }
+        heartbeat = WorkerHeartbeatRecorder(
+            self.db_session,
+            worker_type="underwriting_worker",
+            worker_key="underwriting_worker",
+            host_name=self.heartbeat_host_name,
+            run_id=self.heartbeat_run_id,
+        )
+        heartbeat.mark_running(current_stage="selecting")
+        try:
+            repository = UnderwritingRepository(self.db_session)
+            app_settings = self.settings or load_settings()
+            adapters = self.carrier_adapters or build_carrier_adapters(app_settings)
+            cases = repository.list_ready_cases(limit=limit_cases)
+            results = [self._process_case(case=case, repository=repository, adapters=adapters) for case in cases]
+            self.db_session.commit()
+            processed_count = sum(1 for result in results if result["status"] in {"submitted", "awaiting_payment"})
+            summary = {
+                "worker": "underwriting_worker",
+                "status": "completed",
+                "selected_count": len(cases),
+                "processed_count": processed_count,
+                "results": results,
+            }
+            heartbeat.mark_idle(
+                processed_count=processed_count,
+                backlog_count=max(len(cases) - processed_count, 0),
+                diagnostics_json={
+                    "selected_count": len(cases),
+                    "result_statuses": [str(result["status"]) for result in results],
+                },
+            )
+            return summary
+        except Exception as exc:
+            heartbeat.mark_degraded(error_summary=str(exc), current_stage="submitting")
+            raise
 
     def _process_case(
         self,

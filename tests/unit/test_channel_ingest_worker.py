@@ -6,7 +6,7 @@ from sqlmodel import Session, select
 
 from issuance_bot.app.workers.channel_ingest_worker import ChannelIngestWorker
 from issuance_bot.domain.enums import MessageType, ProcessingStatus
-from issuance_bot.infra.db.models import ChatSession, InboundEvent
+from issuance_bot.infra.db.models import ChatSession, InboundEvent, WorkerHeartbeat
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 
@@ -75,9 +75,13 @@ def test_channel_ingest_worker_seeds_previous_window_from_db(tmp_path: Path) -> 
 
         summary = worker.run_once()
         events = list(session.exec(select(InboundEvent).order_by(InboundEvent.id)))
+        heartbeat = session.get(WorkerHeartbeat, "channel_ingest_worker:testbot")
 
     assert summary["status"] == "ingested"
     assert summary["worker_outcome"]["status"] == "messages_detected"
     assert summary["ingest"]["created_events"] == 1
     assert len(events) == 2
     assert sorted(event.text_preview for event in events) == ["历史消息", "新增消息"]
+    assert heartbeat is not None
+    assert heartbeat.status == "idle"
+    assert heartbeat.processed_count == 1

@@ -89,8 +89,34 @@ class IntentRuleEngine:
         event_ids = [event.id for event in window.events]
         ocr_results = window.ocr_results
         open_case = window.open_case
+        window_start = window.events[0].captured_at
+        window_end = window.events[-1].captured_at
+        prompt_excerpt = window.prompt_excerpt
+        run_payload = {
+            "session_id": session_id,
+            "window_start": window_start.isoformat(),
+            "window_end": window_end.isoformat(),
+            "event_ids": event_ids,
+        }
+        intent_run_id = _stable_id("intent", run_payload)
         decision, llm_failure = self._evaluate_window(window)
         if llm_failure is not None and decision is None:
+            self.repository.create_intent_run(
+                intent_run_id=intent_run_id,
+                session_id=session_id,
+                case_id=None,
+                window_start=window_start,
+                window_end=window_end,
+                trigger_reason="|".join(window.trigger_reasons),
+                result_intent=IntentType.UNKNOWN,
+                execution_status="llm_confirmation_required",
+                used_rule_fallback=False,
+                confidence=None,
+                prompt_excerpt=prompt_excerpt,
+                llm_error=str(llm_failure["error"]),
+                fallback_preview_json=llm_failure["fallback_preview"],
+            )
+            self.db_session.commit()
             return {
                 "status": "llm_confirmation_required",
                 "session_id": session_id,
@@ -100,9 +126,6 @@ class IntentRuleEngine:
                 "fallback_preview": llm_failure["fallback_preview"],
             }
         customer_display_name = decision.customer_display_name or _extract_customer_name(ocr_results)
-        window_start = window.events[0].captured_at
-        window_end = window.events[-1].captured_at
-        prompt_excerpt = window.prompt_excerpt
         case_requirements = self.case_requirements_builder.build(
             events=window.events,
             ocr_results=ocr_results,
@@ -150,23 +173,20 @@ class IntentRuleEngine:
             )
             case_id = open_case.id
 
-        run_payload = {
-            "session_id": session_id,
-            "window_start": window_start.isoformat(),
-            "window_end": window_end.isoformat(),
-            "intent": decision.intent.value,
-            "event_ids": event_ids,
-        }
         self.repository.create_intent_run(
-            run_id=_stable_id("intent", run_payload),
+            run_id=intent_run_id,
             session_id=session_id,
             case_id=case_id,
             window_start=window_start,
             window_end=window_end,
             trigger_reason=decision.trigger_reason,
             result_intent=decision.intent,
+            execution_status="rule_fallback" if llm_failure is not None else "completed",
+            used_rule_fallback=llm_failure is not None,
             confidence=decision.confidence,
             prompt_excerpt=prompt_excerpt,
+            llm_error=str(llm_failure["error"]) if llm_failure is not None else None,
+            fallback_preview_json=llm_failure["fallback_preview"] if llm_failure is not None else None,
         )
         self.repository.mark_events_processed(event_ids=event_ids)
         self.db_session.commit()
