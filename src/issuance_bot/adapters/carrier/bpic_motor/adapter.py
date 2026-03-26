@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
+from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, Playwright, sync_playwright
 
@@ -94,6 +95,68 @@ def _decode_data_url(data_url: str) -> bytes:
 
 def _path_text(path: Path | None) -> str | None:
     return str(path) if path is not None else None
+
+
+def _share_expiry_label(qr_expires_at: str | None) -> str:
+    if not qr_expires_at:
+        return "-- --"
+    try:
+        parsed = datetime.fromisoformat(qr_expires_at)
+    except ValueError:
+        return str(qr_expires_at)
+    return parsed.strftime("%m-%d %H:%M")
+
+
+def _load_share_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        Path(r"C:\Windows\Fonts\msyh.ttc"),
+        Path(r"C:\Windows\Fonts\msyhbd.ttc"),
+        Path(r"C:\Windows\Fonts\simhei.ttf"),
+        Path(r"C:\Windows\Fonts\arial.ttf"),
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            try:
+                return ImageFont.truetype(str(candidate), size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _build_qr_share_image(
+    *,
+    qr_image_path: Path,
+    share_image_path: Path,
+    qr_expires_at: str | None,
+) -> None:
+    qr_image = Image.open(qr_image_path).convert("RGB")
+    caption = f"过期时间 { _share_expiry_label(qr_expires_at) }"
+    font = _load_share_font(size=20)
+    padding_x = 20
+    padding_top = 20
+    padding_bottom = 24
+    gap = 16
+
+    probe = Image.new("RGB", (10, 10), "white")
+    draw = ImageDraw.Draw(probe)
+    text_bbox = draw.textbbox((0, 0), caption, font=font)
+    text_width = text_bbox[2] - text_bbox[0]
+    text_height = text_bbox[3] - text_bbox[1]
+
+    canvas_width = max(qr_image.width + padding_x * 2, text_width + padding_x * 2)
+    canvas_height = padding_top + qr_image.height + gap + text_height + padding_bottom
+    canvas = Image.new("RGB", (canvas_width, canvas_height), "white")
+    canvas_draw = ImageDraw.Draw(canvas)
+
+    qr_left = (canvas_width - qr_image.width) // 2
+    canvas.paste(qr_image, (qr_left, padding_top))
+
+    text_left = (canvas_width - text_width) // 2
+    text_top = padding_top + qr_image.height + gap
+    canvas_draw.text((text_left, text_top), caption, fill="black", font=font)
+
+    share_image_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(share_image_path)
 
 
 def _looks_auth_related(name: str) -> bool:
@@ -301,6 +364,7 @@ class BpicMotorAdapter:
         page_screenshot_path = self.diagnostics_dir / "login-page.png"
         page_html_path = self.diagnostics_dir / "login-page.html"
         qr_image_path = self.diagnostics_dir / "login-qr.png"
+        qr_share_image_path = self.diagnostics_dir / "login-qr-share.png"
         bootstrap_state_path = self.diagnostics_dir / "login-bootstrap-state.json"
 
         with sync_playwright() as playwright:
@@ -349,12 +413,14 @@ class BpicMotorAdapter:
                 qr_meta = self._capture_qr_artifacts(
                     page=page,
                     qr_image_path=qr_image_path,
+                    qr_share_image_path=qr_share_image_path,
                     page_screenshot_path=page_screenshot_path,
                     page_html_path=page_html_path,
                 )
                 report(
                     "qr_ready",
                     qr_image_path=str(qr_image_path),
+                    qr_share_image_path=str(qr_share_image_path),
                     qr_expires_at=qr_meta["qr_expires_at"],
                     page_screenshot_path=str(page_screenshot_path),
                 )
@@ -364,6 +430,7 @@ class BpicMotorAdapter:
                         status="qr_ready",
                         summary="QR code captured and waiting for scan.",
                         qr_image_path=str(qr_image_path),
+                        qr_share_image_path=str(qr_share_image_path),
                         qr_expires_at=qr_meta["qr_expires_at"],
                         page_screenshot_path=str(page_screenshot_path),
                         diagnostics=qr_meta,
@@ -397,6 +464,7 @@ class BpicMotorAdapter:
                             status="authenticated",
                             summary="BPIC login completed and storage state was exported.",
                             qr_image_path=str(qr_image_path),
+                            qr_share_image_path=str(qr_share_image_path),
                             qr_expires_at=qr_meta["qr_expires_at"],
                             storage_state_path=str(self.storage_state_path),
                             page_screenshot_path=str(page_screenshot_path),
@@ -420,6 +488,7 @@ class BpicMotorAdapter:
                     status="qr_ready",
                     summary="QR code captured, but scan completion was not observed within the wait window.",
                     qr_image_path=str(qr_image_path),
+                    qr_share_image_path=str(qr_share_image_path),
                     qr_expires_at=qr_meta["qr_expires_at"],
                     page_screenshot_path=str(page_screenshot_path),
                     diagnostics={**qr_meta, **latest_probe},
@@ -491,6 +560,7 @@ class BpicMotorAdapter:
         *,
         page: Page,
         qr_image_path: Path,
+        qr_share_image_path: Path,
         page_screenshot_path: Path,
         page_html_path: Path,
     ) -> dict[str, Any]:
@@ -509,11 +579,18 @@ class BpicMotorAdapter:
         else:
             qr_locator.screenshot(path=str(qr_image_path))
 
+        _build_qr_share_image(
+            qr_image_path=qr_image_path,
+            share_image_path=qr_share_image_path,
+            qr_expires_at=qr_expires_at,
+        )
+
         return {
             "login_state": "awaiting_scan",
             "qr_title": qr_title,
             "qr_expires_at": qr_expires_at,
             "qr_image_path": str(qr_image_path),
+            "qr_share_image_path": str(qr_share_image_path),
             "page_screenshot_path": str(page_screenshot_path),
             "page_html_path": str(page_html_path),
         }

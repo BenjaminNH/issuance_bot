@@ -5,7 +5,9 @@ from pathlib import Path
 from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     BpicMotorAdapter,
     _analyze_storage_state_dependencies,
+    _build_qr_share_image,
     _classify_page_state,
+    _share_expiry_label,
 )
 from issuance_bot.domain.enums import CaseStatus
 from issuance_bot.infra.db.models import IssuanceCase
@@ -159,3 +161,27 @@ def test_bpic_motor_storage_state_analysis_surfaces_auth_candidates() -> None:
         "browser_profile_dir",
     ]
     assert analysis["recommended_persistence"]["preferred_reuse_mode"] == "storage_state_only"
+
+
+def test_bpic_motor_share_expiry_label_uses_month_day_and_minute() -> None:
+    assert _share_expiry_label("2026-03-26T11:59:41+08:00") == "03-26 11:59"
+
+
+def test_bpic_motor_builds_qr_share_image(tmp_path: Path) -> None:
+    qr_path = tmp_path / "login-qr.png"
+    share_path = tmp_path / "login-qr-share.png"
+
+    from PIL import Image
+
+    Image.new("RGB", (160, 160), "white").save(qr_path)
+
+    _build_qr_share_image(
+        qr_image_path=qr_path,
+        share_image_path=share_path,
+        qr_expires_at="2026-03-26T11:59:41+08:00",
+    )
+
+    rendered = Image.open(share_path)
+    assert share_path.exists()
+    assert rendered.width >= 160
+    assert rendered.height > 160

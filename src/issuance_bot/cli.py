@@ -223,6 +223,7 @@ def _emit_progress(stage: str, payload: dict[str, object]) -> None:
         lines = [
             "二维码已生成，请转给管理员扫码。",
             f"二维码路径: {payload.get('qr_image_path')}",
+            f"分享图路径: {payload.get('qr_share_image_path')}",
             f"二维码过期时间: {qr_expires_at}",
             f"页面截图: {payload.get('page_screenshot_path')}",
         ]
@@ -274,6 +275,8 @@ def _print_bpic_login_result(result: dict[str, object], *, as_json: bool) -> Non
         print("二维码已准备好。")
         if result.get("qr_image_path"):
             print(f"二维码路径: {result['qr_image_path']}")
+        if result.get("qr_share_image_path"):
+            print(f"分享图路径: {result['qr_share_image_path']}")
         qr_expires_at = _format_beijing_time(result.get("qr_expires_at"))
         if qr_expires_at:
             print(f"二维码过期时间: {qr_expires_at}")

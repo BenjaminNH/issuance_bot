@@ -48,6 +48,7 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
                     "qr_ready",
                     {
                         "qr_image_path": str(tmp_path / "qr.png"),
+                        "qr_share_image_path": str(tmp_path / "qr-share.png"),
                         "qr_expires_at": "2026-03-26T11:03:09+08:00",
                     },
                 )
@@ -55,6 +56,7 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
                 status="qr_ready",
                 summary="QR code captured and waiting for scan.",
                 qr_image_path=str(tmp_path / "qr.png"),
+                qr_share_image_path=str(tmp_path / "qr-share.png"),
                 qr_expires_at="2026-03-26T11:03:09+08:00",
                 storage_state_path=str(tmp_path / "state.json"),
                 page_screenshot_path=str(tmp_path / "page.png"),
@@ -86,6 +88,7 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
     assert captured["poll_interval_seconds"] == 3
     assert "二维码已生成，请转给管理员扫码。" in captured_io.out
     assert str(tmp_path / "qr.png") in captured_io.out
+    assert str(tmp_path / "qr-share.png") in captured_io.out
     assert "二维码已准备好。" in captured_io.out
     assert "二维码过期时间: 2026-03-26 11:03:09（北京时间）" in captured_io.out
 
@@ -113,6 +116,7 @@ def test_cli_bpic_login_bootstrap_can_print_json(monkeypatch, capsys, tmp_path: 
                 status="qr_ready",
                 summary="QR code captured and waiting for scan.",
                 qr_image_path=str(tmp_path / "qr.png"),
+                qr_share_image_path=str(tmp_path / "qr-share.png"),
                 qr_expires_at="2026-03-26T11:03:09+08:00",
                 storage_state_path=None,
                 page_screenshot_path=str(tmp_path / "page.png"),

@@ -38,6 +38,7 @@ class LoginBootstrapResult:
     status: str
     summary: str
     qr_image_path: str | None = None
+    qr_share_image_path: str | None = None
     qr_expires_at: str | None = None
     storage_state_path: str | None = None
     page_screenshot_path: str | None = None
