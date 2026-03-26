@@ -48,7 +48,13 @@ V1 的推荐落地路线是：
 当前代码已经前进到：
 
 - 微信 -> 事件 -> OCR -> Intent/Case 的最小单进程 pipeline
+- `IntentRun.execution_status / used_rule_fallback / llm_error / fallback_preview_json` 已正式入库
+- `WorkerHeartbeat` 已接入主要 worker，Web UI 可以只读数据库展示心跳与新鲜度
+- 本地 Web UI 第二版已完成：
+  - `/` 总览
+  - `/cases/{case_id}` 案件详情
+  - `/exceptions` 异常中心
 - underwriting worker 已经接入 `bpic_motor` carrier 边界
 - `bpic-login-bootstrap` 已可生成二维码、分享图、等待扫码、自动导出登录态与登录依赖分析
 - `bpic-open-manual-profile` 已可直接复用保存好的 BPIC Firefox profile 打开可见浏览器，便于人工梳理出单流程
-- 下一阶段重点不再是底座迁移，而是把 BPIC 登录恢复与正式录单流程接进主执行链
+- 下一阶段重点不再是底座迁移，而是把 BPIC 登录恢复、正式录单流程、邮件正式匹配与保单回传接进主执行链

@@ -1,7 +1,7 @@
 # Issuance Bot V1 设计文档
 
 - 状态：草案 v1
-- 更新时间：2026-03-24
+- 更新时间：2026-03-26
 - 文档语言：中文
 - 适用范围：`D:\Document\Universe\Build\AgentPlayground\issuance_bot\issuance_bot\`
 
@@ -717,15 +717,49 @@ V1 设计原则：
 1. 仅做本地运营台，不做复杂前后端分离。
 2. 优先用服务端渲染，减少额外复杂度。
 3. UI 的所有展示都从数据库读取，不直接依赖内存状态。
+4. UI 与执行机解耦，默认只读数据库，不直接控制微信或出单网站。
+5. 第一阶段虽然本地部署，但查询边界要为后续“Windows 执行机 + 云端数据库 + 云端 Web UI”拆分预留空间。
+
+当前重建进展补充：
+
+- 已正式落地 `FastAPI + Jinja2 + 原生 JS` 的本地 Web UI。
+- 当前已完成页面：
+  - `/`：总览 Dashboard
+  - `/cases/{case_id}`：案件详情
+  - `/exceptions`：异常中心
+- 当前已完成接口：
+  - `/api/dashboard`
+  - `/api/cases/{case_id}`
+  - `/api/exceptions`
+- Dashboard 当前重点展示：
+  - 核心指标
+  - 链路阻塞与待办
+  - 重点案件队列
+  - 工作器数据新鲜度
+  - 介入信号
+- 案件详情页当前展示：
+  - 案件概览
+  - 材料状态
+  - 提取字段摘要
+  - 最近意图运行
+  - 关联邮件
+  - 时间线
+- 异常中心当前展示：
+  - 需要人工介入案件
+  - OCR 异常与积压
+  - 意图异常运行
+  - 未关联邮件
+  - 工作器异常
 
 推荐页面：
 
 - `/`：系统总览 Dashboard
-- `/cases`：Case 列表
+- `/cases`：Case 列表（后续补）
 - `/cases/{case_id}`：Case 详情
-- `/tasks`：失败任务与重试队列
-- `/health`：系统健康检查
-- `/ledger`：台账列表与导出入口
+- `/exceptions`：异常中心
+- `/tasks`：失败任务与重试队列（后续补）
+- `/health`：系统健康检查（后续补）
+- `/ledger`：台账列表与导出入口（后续补）
 
 ## 11.8 台账模块
 
@@ -791,14 +825,15 @@ V1 可以非常简单：
 5. `intent_run`
 6. `issuance_case`
 7. `ledger_entry`
-8. `system_health_snapshot`
-9. `case_message_link`
-10. `case_document`
-11. `case_field`
-12. `case_task`
-13. `outbound_artifact`
-14. `mail_message`
-15. `audit_log`
+8. `worker_heartbeat`
+9. `system_health_snapshot`
+10. `case_message_link`
+11. `case_document`
+12. `case_field`
+13. `case_task`
+14. `outbound_artifact`
+15. `mail_message`
+16. `audit_log`
 
 ## 12.2 `inbound_event` 核心字段建议
 
@@ -855,7 +890,29 @@ V1 可以非常简单：
   "window_end": "2026-03-24T15:01:00+08:00",
   "trigger_reason": "ocr_detected_vehicle_license",
   "result_intent": "new_issuance_request",
-  "confidence": 0.93
+  "execution_status": "completed",
+  "used_rule_fallback": false,
+  "confidence": 0.93,
+  "llm_error": null,
+  "fallback_preview": null
+}
+```
+
+## 12.5A `worker_heartbeat` 核心字段建议
+
+```json
+{
+  "worker_key": "intent_worker",
+  "worker_type": "intent_worker",
+  "host_name": "host-a",
+  "run_id": "run-20260326-001",
+  "status": "running",
+  "current_stage": "candidate_window",
+  "last_seen_at": "2026-03-26T10:00:00+08:00",
+  "last_success_at": "2026-03-26T09:59:40+08:00",
+  "last_error_summary": null,
+  "backlog_count": 0,
+  "processed_count": 128
 }
 ```
 

@@ -146,9 +146,49 @@
 
 - 规则驱动的 `IntentRun`
 - 最小 `IssuanceCase` 创建 / 复用
-- 单进程一次执行 pipeline：`channel_ingest -> ocr -> intent`
+- 单进程一次执行 pipeline：`channel_ingest -> ocr -> intent -> mail`
 - 已接入候选窗口构建器与 OpenRouter LLM evaluator
 - LLM 失败时默认进入“待确认回退”状态，不静默回退到规则版
+- `IntentRun` 已持久化：
+  - `execution_status`
+  - `used_rule_fallback`
+  - `llm_error`
+  - `fallback_preview_json`
+
+### 4.6 运行可观测性与 Web UI
+
+位置：
+
+- `src/issuance_bot/app/workers/heartbeat.py`
+- `src/issuance_bot/infra/db/repositories/worker_heartbeat_repository.py`
+- `src/issuance_bot/presentation/web/`
+
+职责：
+
+- worker 定时写入 `WorkerHeartbeat`
+- 将运行状态、心跳新鲜度、案件队列、异常明细统一暴露给本地 Web UI
+- 保持 Web UI 只读数据库，不直接与执行机交互
+
+当前已落地的最小能力：
+
+- `WorkerHeartbeat` 已可记录：
+  - `worker_key`
+  - `worker_type`
+  - `status`
+  - `current_stage`
+  - `last_seen_at`
+  - `last_success_at`
+  - `last_error_summary`
+  - `backlog_count`
+  - `processed_count`
+- `channel / ocr / intent / mail / underwriting` worker 已接入心跳写库
+- Web UI 当前已提供：
+  - `/`：监控总览
+  - `/cases/{case_id}`：案件详情
+  - `/exceptions`：异常中心
+  - 对应 JSON API：`/api/dashboard`、`/api/cases/{case_id}`、`/api/exceptions`
+- 页面当前采用 `FastAPI + Jinja2 + 原生 JS`
+- 所有监控数据均来自数据库查询层，已经为后续“Windows 执行机 + 云端数据库 + 云端 Web UI”拆分预留边界
 
 候选窗口升级约束：
 
@@ -237,6 +277,7 @@
 - OpenRouter LLM evaluator 最小接入
 - LLM 失败时返回明确错误和 `fallback_preview`
 - 显式允许后才会回退到规则版
+- `IntentRun.execution_status / used_rule_fallback / llm_error / fallback_preview_json` 已正式入库
 - `IssuanceCase` 字段缺口最小规则已明确：
   - 当前产品线：`motorcycle`
   - 必要材料：`id_card`（身份证）、`vehicle_license`（行驶证）
@@ -256,10 +297,44 @@
   - `channel-sync-once`
   - `ocr-sync-once`
   - `intent-sync-once`
+  - `mail-sync-once`
 - Pipeline 单次入口：
   - `issuance-bot pipeline-sync-once --session testbot`
 
-### 5.9 BPIC 登录 Bootstrap
+### 5.9 运行心跳与监控查询层
+
+已完成：
+
+- `WorkerHeartbeat` 表
+- SQLite 旧库自动升级补列
+- worker 心跳 upsert repository
+- Web UI 监控查询层
+- Dashboard、案件详情页、异常中心
+
+### 5.10 Web UI 第二版
+
+已完成：
+
+- 本地只读监控台首版与第二版
+- 中文单页总览，自动刷新
+- 重点案件队列支持点击进入案件详情
+- 案件详情页展示：
+  - 案件概览
+  - 材料状态
+  - 提取字段摘要
+  - 最近意图运行
+  - 关联邮件
+  - 时间线
+- 异常中心展示：
+  - 需要人工介入案件
+  - OCR 异常与积压
+  - 意图异常运行
+  - 未关联邮件
+  - 工作器异常
+- Web UI 启动入口：
+  - `issuance-bot webui --host 127.0.0.1 --port 8787`
+
+### 5.11 BPIC 登录 Bootstrap
 
 已完成：
 
@@ -293,7 +368,11 @@
 5. 登录过期时从 underwriting 主流程自动触发 BPIC 登录 bootstrap
 6. Gmail 与 Case 的正式关联（当前已完成邮件与附件入库，未完成正式匹配）
 7. 保单附件解析、解压、回传闭环
-8. Web UI
+8. Web UI 的后续页面：
+   - `/cases` 列表页
+   - `/health` 健康页
+   - `/tasks` 失败任务页
+   - `/ledger` 台账页
 9. Excel 台账
 
 ## 7. 当前建议的下一步顺序
@@ -304,7 +383,8 @@
 2. 开始 BPIC 正式录单、试算、提交流程
 3. 补 Gmail 到 Case 的正式匹配规则
 4. 再补保单附件处理、解压和回传
-5. 最后做 Web UI 与台账
+5. 在现有 Web UI 基础上继续补 Case 列表、健康页、任务页和台账页
+6. 最后补 Excel 台账同步
 
 ## 8. 当前命令入口
 
@@ -335,11 +415,15 @@
 
 - `issuance-bot pipeline-sync-once --session testbot`
 
-### 8.7 Gmail OAuth Bootstrap
+### 8.7 Web UI
+
+- `issuance-bot webui --host 127.0.0.1 --port 8787`
+
+### 8.8 Gmail OAuth Bootstrap
 
 - `issuance-bot-gmail-oauth-bootstrap --help`
 
-### 8.8 BPIC Login Bootstrap
+### 8.9 BPIC Login Bootstrap
 
 - `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 300 --poll-seconds 5`
 - 若只想先生成二维码与分享图，不等待扫码：
