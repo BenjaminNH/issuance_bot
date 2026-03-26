@@ -37,11 +37,20 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
             password: str | None,
             wait_for_scan_seconds: int,
             poll_interval_seconds: int,
+            progress_callback=None,
         ) -> object:
             captured["username"] = username
             captured["password"] = password
             captured["wait_for_scan_seconds"] = wait_for_scan_seconds
             captured["poll_interval_seconds"] = poll_interval_seconds
+            if progress_callback is not None:
+                progress_callback(
+                    "qr_ready",
+                    {
+                        "qr_image_path": str(tmp_path / "qr.png"),
+                        "qr_expires_at": "2026-03-26T11:03:09+08:00",
+                    },
+                )
             return SimpleNamespace(
                 status="qr_ready",
                 summary="QR code captured and waiting for scan.",
@@ -68,12 +77,14 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
         ]
     )
 
-    payload = json.loads(capsys.readouterr().out)
+    captured_io = capsys.readouterr()
+    payload = json.loads(captured_io.out)
     assert exit_code == 0
     assert context.initialized is True
     assert captured["username"] == "user-001"
     assert captured["password"] == "secret-001"
     assert captured["wait_for_scan_seconds"] == 30
     assert captured["poll_interval_seconds"] == 3
+    assert "\"stage\": \"qr_ready\"" in captured_io.err
     assert payload["status"] == "qr_ready"
     assert payload["qr_image_path"].endswith("qr.png")

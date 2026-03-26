@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import Error as PlaywrightError
@@ -247,7 +247,12 @@ class BpicMotorAdapter:
         password: str | None = None,
         wait_for_scan_seconds: int = 180,
         poll_interval_seconds: int = 5,
+        progress_callback: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> LoginBootstrapResult:
+        def report(stage: str, **payload: Any) -> None:
+            if progress_callback is not None:
+                progress_callback(stage, payload)
+
         missing = self.configuration_requirements()
         if missing:
             return LoginBootstrapResult(
@@ -285,6 +290,14 @@ class BpicMotorAdapter:
         self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
         self.diagnostics_dir.mkdir(parents=True, exist_ok=True)
 
+        report(
+            "bootstrap_start",
+            browser_profile_dir=str(self.browser_profile_dir),
+            storage_state_path=str(self.storage_state_path),
+            wait_for_scan_seconds=wait_for_scan_seconds,
+            poll_interval_seconds=poll_interval_seconds,
+        )
+
         page_screenshot_path = self.diagnostics_dir / "login-page.png"
         page_html_path = self.diagnostics_dir / "login-page.html"
         qr_image_path = self.diagnostics_dir / "login-qr.png"
@@ -308,6 +321,12 @@ class BpicMotorAdapter:
                         storage_state=storage_state,
                         output_path=bootstrap_state_path,
                         extra_diagnostics={**initial_probe, "storage_state_replay": replay_check},
+                    )
+                    report(
+                        "authenticated",
+                        storage_state_path=str(self.storage_state_path),
+                        bootstrap_state_path=str(bootstrap_state_path),
+                        proposal_page_state=initial_probe["proposal_page_state"],
                     )
                     return LoginBootstrapResult(
                         status="authenticated",
@@ -333,6 +352,12 @@ class BpicMotorAdapter:
                     page_screenshot_path=page_screenshot_path,
                     page_html_path=page_html_path,
                 )
+                report(
+                    "qr_ready",
+                    qr_image_path=str(qr_image_path),
+                    qr_expires_at=qr_meta["qr_expires_at"],
+                    page_screenshot_path=str(page_screenshot_path),
+                )
 
                 if wait_for_scan_seconds <= 0:
                     return LoginBootstrapResult(
@@ -345,6 +370,7 @@ class BpicMotorAdapter:
                     )
 
                 deadline = time.monotonic() + max(wait_for_scan_seconds, 0)
+                report("waiting_for_scan", wait_for_scan_seconds=wait_for_scan_seconds)
                 latest_probe: dict[str, Any] = {"proposal_page_state": "awaiting_scan"}
                 while time.monotonic() < deadline:
                     latest_probe = self._probe_workbench(context)
@@ -355,6 +381,17 @@ class BpicMotorAdapter:
                             storage_state=storage_state,
                             output_path=bootstrap_state_path,
                             extra_diagnostics={**qr_meta, **latest_probe, "storage_state_replay": replay_check},
+                        )
+                        report(
+                            "authenticated",
+                            storage_state_path=str(self.storage_state_path),
+                            bootstrap_state_path=str(bootstrap_state_path),
+                            proposal_page_state=latest_probe["proposal_page_state"],
+                            preferred_reuse_mode=(
+                                "storage_state_only"
+                                if replay_check.get("proposal_page_state") == "workbench_ready"
+                                else "profile_plus_storage_state"
+                            ),
                         )
                         return LoginBootstrapResult(
                             status="authenticated",
@@ -373,6 +410,12 @@ class BpicMotorAdapter:
                         )
                     page.wait_for_timeout(max(poll_interval_seconds, 1) * 1000)
 
+                report(
+                    "scan_timeout",
+                    qr_image_path=str(qr_image_path),
+                    qr_expires_at=qr_meta["qr_expires_at"],
+                    proposal_page_state=latest_probe.get("proposal_page_state"),
+                )
                 return LoginBootstrapResult(
                     status="qr_ready",
                     summary="QR code captured, but scan completion was not observed within the wait window.",

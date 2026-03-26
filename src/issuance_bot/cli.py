@@ -4,6 +4,7 @@ import argparse
 from dataclasses import asdict, is_dataclass
 import json
 from pathlib import Path
+import sys
 
 from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
 from issuance_bot.adapters.carrier.bpic_motor import BpicMotorAdapter
@@ -192,6 +193,14 @@ def _json_payload(value: object) -> dict[str, object]:
     raise TypeError(f"Unsupported JSON payload type: {type(value)!r}")
 
 
+def _emit_progress(stage: str, payload: dict[str, object]) -> None:
+    message = {
+        "stage": stage,
+        **payload,
+    }
+    print(json.dumps(message, ensure_ascii=False), file=sys.stderr, flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -365,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
             password=args.password,
             wait_for_scan_seconds=int(args.wait_seconds),
             poll_interval_seconds=int(args.poll_seconds),
+            progress_callback=_emit_progress,
         )
         print(json.dumps(_json_payload(result), ensure_ascii=False, indent=2))
         return 0
