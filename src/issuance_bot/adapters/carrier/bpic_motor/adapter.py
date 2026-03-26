@@ -1,9 +1,24 @@
 from __future__ import annotations
 
+import base64
+import json
+import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
 
-from issuance_bot.adapters.carrier import PaymentArtifact, PreparationResult, SessionHealth, UnderwritingResult
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page, sync_playwright
+
+from issuance_bot.adapters.carrier import (
+    LoginBootstrapResult,
+    PaymentArtifact,
+    PreparationResult,
+    SessionHealth,
+    UnderwritingResult,
+)
 from issuance_bot.domain.enums import CaseStatus
 from issuance_bot.infra.db.models import IssuanceCase
 from issuance_bot.infra.settings import AppSettings
@@ -13,26 +28,95 @@ BPIC_REQUIRED_CASE_FIELDS = (
     "id_card",
     "vehicle_license",
 )
+HK_TZ = timezone(timedelta(hours=8))
+
+
+def _page_text_sample(page: Page, *, limit: int = 4000) -> str:
+    try:
+        body = page.locator("body").inner_text()
+    except PlaywrightError:
+        return ""
+    cleaned = body.strip()
+    return cleaned[:limit]
+
+
+def _classify_page_state(
+    *,
+    title: str,
+    final_url: str,
+    body_text_sample: str,
+    has_login_prompt: bool,
+    has_qr_prompt: bool,
+) -> str:
+    text = body_text_sample.strip()
+    if "努力加载中" in text:
+        return "shell_loading"
+    if has_qr_prompt or "请使用微信扫码登录" in text:
+        return "awaiting_scan"
+    if has_login_prompt or all(token in text for token in ("账号", "密码", "登录")):
+        return "login_required"
+    if any(token in text for token in ("计算保费", "提交核保", "车辆", "客户", "险种")):
+        return "workbench_ready"
+    if "极速出单系统" in title or "bpic.com.cn" in final_url:
+        return "shell_reached"
+    return "unknown"
+
+
+def _proposalnew_url(start_url: str) -> str:
+    if "#/" not in start_url:
+        return start_url.rstrip("/") + "/#/proposal/proposalnew/"
+    prefix = start_url.split("#/", 1)[0]
+    return f"{prefix}#/proposal/proposalnew/"
+
+
+def _iso_expiry_from_qr_title(title: str | None) -> str | None:
+    if not title:
+        return None
+    query = urlparse(title).query
+    lifespan_values = parse_qs(query).get("lifespan", [])
+    if not lifespan_values:
+        return None
+    lifespan = lifespan_values[0]
+    try:
+        parsed = datetime.strptime(lifespan, "%Y-%m-%d %H:%M:%S").replace(tzinfo=HK_TZ)
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def _decode_data_url(data_url: str) -> bytes:
+    prefix = "base64,"
+    if prefix not in data_url:
+        raise ValueError("Unsupported QR data URL format.")
+    return base64.b64decode(data_url.split(prefix, 1)[1])
+
+
+def _path_text(path: Path | None) -> str | None:
+    return str(path) if path is not None else None
 
 
 @dataclass(slots=True)
 class BpicMotorAdapter:
     browser_profile_dir: Path | None = None
     storage_state_path: Path | None = None
+    diagnostics_dir: Path | None = None
     base_url: str | None = None
     bootstrap_url: str | None = None
+    username: str | None = None
+    password: str | None = None
 
     carrier_code: str = "bpic_motor"
 
     @classmethod
     def from_settings(cls, settings: AppSettings) -> "BpicMotorAdapter":
-        browser_profile_dir = getattr(settings, "bpic_browser_profile_dir", None)
-        storage_state_path = getattr(settings, "bpic_storage_state_path", None)
         return cls(
-            browser_profile_dir=browser_profile_dir.resolve() if browser_profile_dir is not None else None,
-            storage_state_path=storage_state_path.resolve() if storage_state_path is not None else None,
-            base_url=getattr(settings, "bpic_base_url", None),
-            bootstrap_url=getattr(settings, "bpic_bootstrap_url", None),
+            browser_profile_dir=settings.resolved_bpic_browser_profile_dir,
+            storage_state_path=settings.resolved_bpic_storage_state_path,
+            diagnostics_dir=settings.resolved_bpic_diagnostics_dir,
+            base_url=getattr(settings, "bpic_base_url", None) or "https://biz.bpic.com.cn/motor/pspcc/app/#/",
+            bootstrap_url=getattr(settings, "bpic_bootstrap_url", None) or "http://eservice.ciitc.com.cn/ePolicy/download",
+            username=getattr(settings, "bpic_username", None),
+            password=getattr(settings, "bpic_password", None),
         )
 
     def configuration_requirements(self) -> list[str]:
@@ -60,6 +144,7 @@ class BpicMotorAdapter:
         diagnostics = {
             "browser_profile_dir": str(self.browser_profile_dir),
             "storage_state_path": str(self.storage_state_path),
+            "diagnostics_dir": str(self.diagnostics_dir),
             "base_url": self.base_url,
             "bootstrap_url": self.bootstrap_url,
         }
@@ -79,6 +164,146 @@ class BpicMotorAdapter:
             summary="BPIC motor adapter has the local state required for browser bootstrap.",
             diagnostics=diagnostics,
         )
+
+    def bootstrap_login(
+        self,
+        *,
+        username: str | None = None,
+        password: str | None = None,
+        wait_for_scan_seconds: int = 180,
+        poll_interval_seconds: int = 5,
+    ) -> LoginBootstrapResult:
+        missing = self.configuration_requirements()
+        if missing:
+            return LoginBootstrapResult(
+                status="not_configured",
+                summary="BPIC login bootstrap requires browser and diagnostics paths first.",
+                diagnostics={"missing_requirements": missing},
+            )
+        if self.diagnostics_dir is None:
+            return LoginBootstrapResult(
+                status="not_configured",
+                summary="BPIC login bootstrap requires browser and diagnostics paths first.",
+                diagnostics={"missing_requirements": ["bpic_diagnostics_dir"]},
+            )
+
+        resolved_username = (username or self.username or "").strip()
+        resolved_password = (password or self.password or "").strip()
+        if not resolved_username or not resolved_password:
+            missing_credentials: list[str] = []
+            if not resolved_username:
+                missing_credentials.append("bpic_username")
+            if not resolved_password:
+                missing_credentials.append("bpic_password")
+            return LoginBootstrapResult(
+                status="missing_credentials",
+                summary="BPIC login bootstrap requires username and password.",
+                diagnostics={"missing_requirements": missing_credentials},
+            )
+
+        assert self.browser_profile_dir is not None
+        assert self.storage_state_path is not None
+        assert self.diagnostics_dir is not None
+        assert self.base_url is not None
+
+        self.browser_profile_dir.mkdir(parents=True, exist_ok=True)
+        self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.diagnostics_dir.mkdir(parents=True, exist_ok=True)
+
+        page_screenshot_path = self.diagnostics_dir / "login-page.png"
+        page_html_path = self.diagnostics_dir / "login-page.html"
+        qr_image_path = self.diagnostics_dir / "login-qr.png"
+        bootstrap_state_path = self.diagnostics_dir / "login-bootstrap-state.json"
+
+        with sync_playwright() as playwright:
+            context = playwright.firefox.launch_persistent_context(
+                user_data_dir=str(self.browser_profile_dir),
+                headless=True,
+                viewport={"width": 1600, "height": 1400},
+            )
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(self.base_url, wait_until="networkidle", timeout=120000)
+
+                initial_probe = self._probe_workbench(context)
+                if initial_probe["proposal_page_state"] == "workbench_ready":
+                    storage_state = context.storage_state(path=str(self.storage_state_path))
+                    self._write_storage_state_summary(
+                        storage_state=storage_state,
+                        output_path=bootstrap_state_path,
+                        extra_diagnostics=initial_probe,
+                    )
+                    return LoginBootstrapResult(
+                        status="authenticated",
+                        summary="Existing BPIC browser profile is already authenticated.",
+                        storage_state_path=str(self.storage_state_path),
+                        diagnostics={
+                            "browser_profile_dir": str(self.browser_profile_dir),
+                            "bootstrap_state_path": str(bootstrap_state_path),
+                            **initial_probe,
+                        },
+                    )
+
+                page.get_by_placeholder("账号").fill(resolved_username)
+                page.get_by_placeholder("密码").fill(resolved_password)
+                page.locator("#login").click()
+                page.locator("#loginQRCode").wait_for(state="visible", timeout=30000)
+                page.wait_for_timeout(1500)
+
+                qr_meta = self._capture_qr_artifacts(
+                    page=page,
+                    qr_image_path=qr_image_path,
+                    page_screenshot_path=page_screenshot_path,
+                    page_html_path=page_html_path,
+                )
+
+                if wait_for_scan_seconds <= 0:
+                    return LoginBootstrapResult(
+                        status="qr_ready",
+                        summary="QR code captured and waiting for scan.",
+                        qr_image_path=str(qr_image_path),
+                        qr_expires_at=qr_meta["qr_expires_at"],
+                        page_screenshot_path=str(page_screenshot_path),
+                        diagnostics=qr_meta,
+                    )
+
+                deadline = time.monotonic() + max(wait_for_scan_seconds, 0)
+                latest_probe: dict[str, Any] = {"proposal_page_state": "awaiting_scan"}
+                while time.monotonic() < deadline:
+                    latest_probe = self._probe_workbench(context)
+                    if latest_probe["proposal_page_state"] == "workbench_ready":
+                        storage_state = context.storage_state(path=str(self.storage_state_path))
+                        self._write_storage_state_summary(
+                            storage_state=storage_state,
+                            output_path=bootstrap_state_path,
+                            extra_diagnostics={**qr_meta, **latest_probe},
+                        )
+                        return LoginBootstrapResult(
+                            status="authenticated",
+                            summary="BPIC login completed and storage state was exported.",
+                            qr_image_path=str(qr_image_path),
+                            qr_expires_at=qr_meta["qr_expires_at"],
+                            storage_state_path=str(self.storage_state_path),
+                            page_screenshot_path=str(page_screenshot_path),
+                            diagnostics={
+                                "browser_profile_dir": str(self.browser_profile_dir),
+                                "bootstrap_state_path": str(bootstrap_state_path),
+                                **qr_meta,
+                                **latest_probe,
+                            },
+                        )
+                    page.wait_for_timeout(max(poll_interval_seconds, 1) * 1000)
+
+                return LoginBootstrapResult(
+                    status="qr_ready",
+                    summary="QR code captured, but scan completion was not observed within the wait window.",
+                    qr_image_path=str(qr_image_path),
+                    qr_expires_at=qr_meta["qr_expires_at"],
+                    page_screenshot_path=str(page_screenshot_path),
+                    diagnostics={**qr_meta, **latest_probe},
+                )
+            finally:
+                context.close()
 
     def prepare_case(self, case: IssuanceCase) -> PreparationResult:
         missing_case_fields = [
@@ -138,3 +363,90 @@ class BpicMotorAdapter:
 
     def fetch_payment_artifact(self, case: IssuanceCase) -> PaymentArtifact | None:
         return None
+
+    def _capture_qr_artifacts(
+        self,
+        *,
+        page: Page,
+        qr_image_path: Path,
+        page_screenshot_path: Path,
+        page_html_path: Path,
+    ) -> dict[str, Any]:
+        qr_locator = page.locator("#loginQRCode")
+        qr_img_locator = page.locator("#loginQRCode img")
+        qr_title = qr_locator.get_attribute("title")
+        qr_expires_at = _iso_expiry_from_qr_title(qr_title)
+
+        page.screenshot(path=str(page_screenshot_path), full_page=True)
+        page_html_path.write_text(page.content(), encoding="utf-8")
+
+        if qr_img_locator.count():
+            qr_data_url = qr_img_locator.first.get_attribute("src")
+            if qr_data_url:
+                qr_image_path.write_bytes(_decode_data_url(qr_data_url))
+        else:
+            qr_locator.screenshot(path=str(qr_image_path))
+
+        return {
+            "login_state": "awaiting_scan",
+            "qr_title": qr_title,
+            "qr_expires_at": qr_expires_at,
+            "qr_image_path": str(qr_image_path),
+            "page_screenshot_path": str(page_screenshot_path),
+            "page_html_path": str(page_html_path),
+        }
+
+    def _probe_workbench(self, context: Any) -> dict[str, Any]:
+        assert self.base_url is not None
+        proposal_url = _proposalnew_url(self.base_url)
+        probe_page = context.new_page()
+        try:
+            probe_page.goto(proposal_url, wait_until="networkidle", timeout=120000)
+            body_text = _page_text_sample(probe_page)
+            has_login_prompt = probe_page.locator("input[placeholder='账号']").count() > 0
+            has_qr_prompt = probe_page.locator("#loginQRCode").count() > 0
+            proposal_page_state = _classify_page_state(
+                title=probe_page.title(),
+                final_url=probe_page.url,
+                body_text_sample=body_text,
+                has_login_prompt=has_login_prompt,
+                has_qr_prompt=has_qr_prompt,
+            )
+            return {
+                "proposal_url": proposal_url,
+                "proposal_final_url": probe_page.url,
+                "proposal_page_state": proposal_page_state,
+                "proposal_body_sample": body_text[:800],
+                "has_login_prompt": has_login_prompt,
+                "has_qr_prompt": has_qr_prompt,
+            }
+        finally:
+            probe_page.close()
+
+    def _write_storage_state_summary(
+        self,
+        *,
+        storage_state: dict[str, Any],
+        output_path: Path,
+        extra_diagnostics: dict[str, Any],
+    ) -> None:
+        cookies = storage_state.get("cookies", []) if isinstance(storage_state, dict) else []
+        origins = storage_state.get("origins", []) if isinstance(storage_state, dict) else []
+        expiries = [
+            float(item["expires"])
+            for item in cookies
+            if isinstance(item, dict) and isinstance(item.get("expires"), (int, float)) and item["expires"] > 0
+        ]
+        earliest_cookie_expiry = None
+        if expiries:
+            earliest_cookie_expiry = datetime.fromtimestamp(min(expiries), tz=timezone.utc).astimezone(HK_TZ).isoformat()
+
+        payload = {
+            "generated_at": datetime.now(tz=HK_TZ).isoformat(),
+            "storage_state_path": _path_text(self.storage_state_path),
+            "cookie_count": len(cookies),
+            "origin_count": len(origins),
+            "earliest_cookie_expiry": earliest_cookie_expiry,
+            "diagnostics": extra_diagnostics,
+        }
+        output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

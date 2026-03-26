@@ -51,6 +51,8 @@ class AppSettings(BaseSettings):
     bpic_storage_state_path: Path | None = None
     bpic_base_url: str | None = None
     bpic_bootstrap_url: str | None = None
+    bpic_username: str | None = None
+    bpic_password: str | None = None
 
     sqlite_echo: bool = Field(default=False, exclude=True)
 
@@ -95,6 +97,18 @@ class AppSettings(BaseSettings):
     @property
     def resolved_cases_dir(self) -> Path:
         return (self.resolved_app_data_dir / "cases").resolve()
+
+    @property
+    def resolved_bpic_browser_profile_dir(self) -> Path:
+        return (self.bpic_browser_profile_dir or (self.resolved_browser_dir / "bpic_motor_profile")).resolve()
+
+    @property
+    def resolved_bpic_storage_state_path(self) -> Path:
+        return (self.bpic_storage_state_path or (self.resolved_browser_dir / "bpic_storage_state.json")).resolve()
+
+    @property
+    def resolved_bpic_diagnostics_dir(self) -> Path:
+        return (self.resolved_diagnostics_dir / "bpic_motor").resolve()
 
     def runtime_directories(self) -> list[Path]:
         return [
@@ -141,6 +155,11 @@ class AppSettings(BaseSettings):
             "openrouter_api_key_configured": bool(self.openrouter_api_key),
             "insurance_product_line": self.insurance_product_line,
             "default_accident_insurance_amount": self.default_accident_insurance_amount,
+            "bpic_browser_profile_dir": str(self.resolved_bpic_browser_profile_dir),
+            "bpic_storage_state_path": str(self.resolved_bpic_storage_state_path),
+            "bpic_base_url": self.bpic_base_url,
+            "bpic_bootstrap_url": self.bpic_bootstrap_url,
+            "bpic_username_configured": bool(self.bpic_username),
         }
 
 

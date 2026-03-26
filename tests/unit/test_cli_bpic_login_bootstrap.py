@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from issuance_bot import cli
+
+
+class _FakeContext:
+    def __init__(self, base_dir: Path) -> None:
+        self.settings = SimpleNamespace()
+        self.engine = object()
+        self.initialized = False
+        self.base_dir = base_dir
+
+    def initialize_storage(self) -> None:
+        self.initialized = True
+
+
+def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: Path) -> None:
+    context = _FakeContext(tmp_path)
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(cli, "build_app_context", lambda env_file=None, echo_sql=False: context)
+
+    class _FakeAdapter:
+        @classmethod
+        def from_settings(cls, settings: object) -> "_FakeAdapter":
+            captured["settings"] = settings
+            return cls()
+
+        def bootstrap_login(
+            self,
+            *,
+            username: str | None,
+            password: str | None,
+            wait_for_scan_seconds: int,
+            poll_interval_seconds: int,
+        ) -> object:
+            captured["username"] = username
+            captured["password"] = password
+            captured["wait_for_scan_seconds"] = wait_for_scan_seconds
+            captured["poll_interval_seconds"] = poll_interval_seconds
+            return SimpleNamespace(
+                status="qr_ready",
+                summary="QR code captured and waiting for scan.",
+                qr_image_path=str(tmp_path / "qr.png"),
+                qr_expires_at="2026-03-26T11:03:09+08:00",
+                storage_state_path=str(tmp_path / "state.json"),
+                page_screenshot_path=str(tmp_path / "page.png"),
+                diagnostics={"login_state": "awaiting_scan"},
+            )
+
+    monkeypatch.setattr(cli, "BpicMotorAdapter", _FakeAdapter)
+
+    exit_code = cli.main(
+        [
+            "bpic-login-bootstrap",
+            "--username",
+            "user-001",
+            "--password",
+            "secret-001",
+            "--wait-seconds",
+            "30",
+            "--poll-seconds",
+            "3",
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert context.initialized is True
+    assert captured["username"] == "user-001"
+    assert captured["password"] == "secret-001"
+    assert captured["wait_for_scan_seconds"] == 30
+    assert captured["poll_interval_seconds"] == 3
+    assert payload["status"] == "qr_ready"
+    assert payload["qr_image_path"].endswith("qr.png")

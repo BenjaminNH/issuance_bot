@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict, is_dataclass
 import json
 from pathlib import Path
 
 from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
+from issuance_bot.adapters.carrier.bpic_motor import BpicMotorAdapter
 from issuance_bot.app.bootstrap import build_app_context
 from issuance_bot.app.workers.channel_ingest_worker import ChannelIngestWorker
 from issuance_bot.app.workers.intent_worker import IntentWorker, build_llm_evaluator, llm_requirements
@@ -150,7 +152,44 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Maximum number of ready issuance cases to process in one run.",
     )
 
+    bpic_login_parser = subparsers.add_parser(
+        "bpic-login-bootstrap",
+        help="Open the BPIC login page, save the QR code image, and export browser login state after scan.",
+    )
+    bpic_login_parser.add_argument(
+        "--username",
+        default=None,
+        help="BPIC username. Falls back to ISSUANCE_BOT_BPIC_USERNAME when omitted.",
+    )
+    bpic_login_parser.add_argument(
+        "--password",
+        default=None,
+        help="BPIC password. Falls back to ISSUANCE_BOT_BPIC_PASSWORD when omitted.",
+    )
+    bpic_login_parser.add_argument(
+        "--wait-seconds",
+        type=int,
+        default=180,
+        help="How long to wait for the QR scan to complete before returning.",
+    )
+    bpic_login_parser.add_argument(
+        "--poll-seconds",
+        type=int,
+        default=5,
+        help="Polling interval used while waiting for scan completion.",
+    )
+
     return parser
+
+
+def _json_payload(value: object) -> dict[str, object]:
+    if is_dataclass(value):
+        return asdict(value)
+    if isinstance(value, dict):
+        return value
+    if hasattr(value, "__dict__"):
+        return dict(vars(value))
+    raise TypeError(f"Unsupported JSON payload type: {type(value)!r}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -315,6 +354,19 @@ def main(argv: list[str] | None = None) -> int:
             )
             result = worker.run_once(limit_cases=int(args.limit_cases))
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "bpic-login-bootstrap":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = BpicMotorAdapter.from_settings(context.settings)
+        result = adapter.bootstrap_login(
+            username=args.username,
+            password=args.password,
+            wait_for_scan_seconds=int(args.wait_seconds),
+            poll_interval_seconds=int(args.poll_seconds),
+        )
+        print(json.dumps(_json_payload(result), ensure_ascii=False, indent=2))
         return 0
 
     parser.error(f"Unsupported command: {args.command}")

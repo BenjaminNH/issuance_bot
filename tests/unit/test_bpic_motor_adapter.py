@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from issuance_bot.adapters.carrier.bpic_motor import BpicMotorAdapter
+from issuance_bot.adapters.carrier.bpic_motor.adapter import BpicMotorAdapter, _classify_page_state
 from issuance_bot.domain.enums import CaseStatus
 from issuance_bot.infra.db.models import IssuanceCase
 from issuance_bot.infra.settings import AppSettings
@@ -35,6 +35,8 @@ def test_bpic_motor_adapter_builds_from_settings(tmp_path: Path) -> None:
         bpic_storage_state_path=tmp_path / "state.json",
         bpic_base_url="https://biz.bpic.com.cn/motor/pspcc/app/#/",
         bpic_bootstrap_url="http://eservice.ciitc.com.cn/ePolicy/download",
+        bpic_username="user-001",
+        bpic_password="secret-001",
     )
 
     adapter = BpicMotorAdapter.from_settings(settings)
@@ -42,6 +44,9 @@ def test_bpic_motor_adapter_builds_from_settings(tmp_path: Path) -> None:
     assert adapter.browser_profile_dir == (tmp_path / "browser-profile").resolve()
     assert adapter.storage_state_path == (tmp_path / "state.json").resolve()
     assert adapter.base_url == "https://biz.bpic.com.cn/motor/pspcc/app/#/"
+    assert adapter.username == "user-001"
+    assert adapter.password == "secret-001"
+    assert adapter.diagnostics_dir == (tmp_path / "var" / "diagnostics" / "bpic_motor").resolve()
 
 
 def test_bpic_motor_adapter_reports_ready_bootstrap_when_state_file_exists(tmp_path: Path) -> None:
@@ -90,3 +95,31 @@ def test_bpic_motor_adapter_submit_underwriting_returns_not_implemented_after_re
     )
 
     assert result.status == "not_implemented"
+
+
+def test_bpic_motor_adapter_bootstrap_requires_credentials(tmp_path: Path) -> None:
+    adapter = BpicMotorAdapter(
+        browser_profile_dir=tmp_path / "browser-profile",
+        storage_state_path=tmp_path / "state.json",
+        diagnostics_dir=tmp_path / "diagnostics",
+        base_url="https://biz.bpic.com.cn/motor/pspcc/app/#/",
+        bootstrap_url="http://eservice.ciitc.com.cn/ePolicy/download",
+    )
+
+    result = adapter.bootstrap_login(wait_for_scan_seconds=0)
+
+    assert result.status == "missing_credentials"
+    assert result.summary == "BPIC login bootstrap requires username and password."
+    assert result.diagnostics["missing_requirements"] == ["bpic_username", "bpic_password"]
+
+
+def test_bpic_motor_page_classifier_prefers_login_prompt_over_workbench() -> None:
+    state = _classify_page_state(
+        title="极速出单系统",
+        final_url="https://biz.bpic.com.cn/motor/pspcc/app/#/proposal/proposalnew/",
+        body_text_sample="暂存 计算保费 提交核保 车辆 客户 险种",
+        has_login_prompt=True,
+        has_qr_prompt=False,
+    )
+
+    assert state == "login_required"

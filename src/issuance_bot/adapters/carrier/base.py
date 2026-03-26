@@ -34,6 +34,17 @@ class UnderwritingResult:
 
 
 @dataclass(frozen=True, slots=True)
+class LoginBootstrapResult:
+    status: str
+    summary: str
+    qr_image_path: str | None = None
+    qr_expires_at: str | None = None
+    storage_state_path: str | None = None
+    page_screenshot_path: str | None = None
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class PaymentArtifact:
     artifact_type: str
     location: str

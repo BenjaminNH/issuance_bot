@@ -2,6 +2,7 @@
 
 from issuance_bot.adapters.carrier.base import (
     CarrierAdapter,
+    LoginBootstrapResult,
     PaymentArtifact,
     PreparationResult,
     SessionHealth,
@@ -10,6 +11,7 @@ from issuance_bot.adapters.carrier.base import (
 
 __all__ = [
     "CarrierAdapter",
+    "LoginBootstrapResult",
     "PaymentArtifact",
     "PreparationResult",
     "SessionHealth",
