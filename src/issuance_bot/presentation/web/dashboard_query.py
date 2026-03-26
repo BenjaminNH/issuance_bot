@@ -4,10 +4,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
-from issuance_bot.domain.enums import CaseStatus, OcrStatus
+from issuance_bot.domain.enums import CaseStatus, IntentType, OcrStatus
 from issuance_bot.infra.db.models import IntentRun, IssuanceCase, MailMessage, MediaAsset, WorkerHeartbeat
 
 
@@ -59,6 +59,18 @@ def _case_status_text(status: CaseStatus) -> str:
         CaseStatus.FAILED: "失败",
     }
     return mapping.get(status, status.value)
+
+
+def _intent_text(intent: IntentType) -> str:
+    mapping = {
+        IntentType.NEW_ISSUANCE_REQUEST: "新单请求",
+        IntentType.SUPPLEMENTARY_MATERIAL: "补充材料",
+        IntentType.PAYMENT_RELATED: "支付相关",
+        IntentType.STATUS_INQUIRY: "进度查询",
+        IntentType.CASUAL_CHAT: "闲聊",
+        IntentType.UNKNOWN: "未知",
+    }
+    return mapping.get(intent, intent.value)
 
 
 @dataclass(slots=True)
@@ -179,6 +191,266 @@ class DashboardQueryService:
             "case_queue": self._build_case_queue(limit=case_limit, now=current),
             "worker_status": self._build_worker_status(heartbeats=heartbeats, now=current),
             "intervention_signals": interventions,
+        }
+
+    def fetch_case_detail(
+        self,
+        *,
+        case_id: str,
+        now: datetime | None = None,
+        intent_limit: int = 12,
+        mail_limit: int = 12,
+    ) -> dict[str, Any] | None:
+        current = _ensure_aware(now or datetime.now(timezone.utc))
+        case = self.db_session.get(IssuanceCase, case_id)
+        if case is None:
+            return None
+
+        intent_statement = (
+            select(IntentRun)
+            .where(
+                or_(
+                    IntentRun.case_id == case.id,
+                    IntentRun.session_id == case.source_session_id,
+                )
+            )
+            .order_by(IntentRun.created_at.desc(), IntentRun.id.desc())
+            .limit(intent_limit)
+        )
+        intents = list(self.db_session.exec(intent_statement))
+
+        mail_statement = (
+            select(MailMessage)
+            .where(MailMessage.case_id == case.id)
+            .order_by(MailMessage.received_at.desc(), MailMessage.created_at.desc(), MailMessage.id.desc())
+            .limit(mail_limit)
+        )
+        mails = list(self.db_session.exec(mail_statement))
+
+        media_statement = (
+            select(MediaAsset)
+            .where(MediaAsset.session_id == case.source_session_id)
+            .order_by(MediaAsset.created_at.desc(), MediaAsset.id.desc())
+            .limit(50)
+        )
+        media_assets = list(self.db_session.exec(media_statement))
+
+        timeline: list[dict[str, Any]] = [
+            {
+                "label": "案件创建",
+                "at": _iso_or_none(case.created_at),
+                "ago": _relative_label(current, case.created_at),
+            },
+            {
+                "label": "案件最近更新",
+                "at": _iso_or_none(case.updated_at),
+                "ago": _relative_label(current, case.updated_at),
+            },
+        ]
+        if intents:
+            timeline.append(
+                {
+                    "label": "最近意图运行",
+                    "at": _iso_or_none(intents[0].created_at),
+                    "ago": _relative_label(current, intents[0].created_at),
+                }
+            )
+        if mails:
+            timeline.append(
+                {
+                    "label": "最近关联邮件",
+                    "at": _iso_or_none(mails[0].received_at or mails[0].created_at),
+                    "ago": _relative_label(current, mails[0].received_at or mails[0].created_at),
+                }
+            )
+        if media_assets:
+            timeline.append(
+                {
+                    "label": "最近会话媒体",
+                    "at": _iso_or_none(media_assets[0].created_at),
+                    "ago": _relative_label(current, media_assets[0].created_at),
+                }
+            )
+
+        extracted_fields: list[dict[str, str]] = []
+        for key, value in (case.extracted_fields_json or {}).items():
+            extracted_fields.append(
+                {
+                    "field": str(key),
+                    "value": str(value),
+                    "source": str((case.field_sources_json or {}).get(str(key), "-")),
+                }
+            )
+        extracted_fields.sort(key=lambda item: item["field"])
+
+        return {
+            "generated_at": current.isoformat(),
+            "case": {
+                "id": case.id,
+                "status": _case_status_text(case.status),
+                "source_session_id": case.source_session_id,
+                "insurance_product_line": case.insurance_product_line,
+                "carrier_code": case.carrier_code or "-",
+                "customer_display_name": case.customer_display_name or "-",
+                "required_fields_ready": case.required_fields_ready,
+                "payment_status": case.payment_status,
+                "delivery_status": case.delivery_status,
+                "intent_confidence": case.intent_confidence,
+                "updated_ago": _relative_label(current, case.updated_at),
+                "created_ago": _relative_label(current, case.created_at),
+                "created_at": _iso_or_none(case.created_at),
+                "updated_at": _iso_or_none(case.updated_at),
+            },
+            "materials": {
+                "required": list(case.required_materials_json or []),
+                "received": list(case.received_materials_json or []),
+                "missing": list(case.missing_materials_json or []),
+            },
+            "extracted_fields": extracted_fields,
+            "intent_runs": [
+                {
+                    "id": run.id,
+                    "created_at": _iso_or_none(run.created_at),
+                    "created_ago": _relative_label(current, run.created_at),
+                    "intent": _intent_text(run.result_intent),
+                    "execution_status": run.execution_status,
+                    "used_rule_fallback": run.used_rule_fallback,
+                    "trigger_reason": run.trigger_reason,
+                    "confidence": run.confidence,
+                    "llm_error": run.llm_error,
+                }
+                for run in intents
+            ],
+            "related_mail_items": [
+                {
+                    "id": mail.id,
+                    "subject": mail.subject or "(无主题)",
+                    "sender_address": mail.sender_address or "-",
+                    "received_at": _iso_or_none(mail.received_at or mail.created_at),
+                    "received_ago": _relative_label(current, mail.received_at or mail.created_at),
+                    "attachment_count": mail.attachment_count,
+                    "processed_status": mail.processed_status.value,
+                }
+                for mail in mails
+            ],
+            "timeline": timeline,
+        }
+
+    def fetch_exceptions_snapshot(
+        self,
+        *,
+        now: datetime | None = None,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        current = _ensure_aware(now or datetime.now(timezone.utc))
+
+        review_statement = (
+            select(IssuanceCase)
+            .where(IssuanceCase.status == CaseStatus.NEEDS_HUMAN_REVIEW)
+            .order_by(IssuanceCase.updated_at.desc(), IssuanceCase.id.desc())
+            .limit(limit)
+        )
+        review_cases = list(self.db_session.exec(review_statement))
+
+        ocr_statement = (
+            select(MediaAsset)
+            .where(MediaAsset.ocr_status.in_([OcrStatus.FAILED, OcrStatus.PENDING, OcrStatus.PROCESSING]))
+            .order_by(MediaAsset.created_at.desc(), MediaAsset.id.desc())
+            .limit(limit)
+        )
+        ocr_items = list(self.db_session.exec(ocr_statement))
+
+        intent_statement = (
+            select(IntentRun)
+            .where(IntentRun.execution_status.in_(["llm_confirmation_required", "rule_fallback"]))
+            .order_by(IntentRun.created_at.desc(), IntentRun.id.desc())
+            .limit(limit)
+        )
+        intent_items = list(self.db_session.exec(intent_statement))
+
+        mail_statement = (
+            select(MailMessage)
+            .where(MailMessage.case_id.is_(None))
+            .order_by(MailMessage.received_at.desc(), MailMessage.created_at.desc(), MailMessage.id.desc())
+            .limit(limit)
+        )
+        unmatched_mail = list(self.db_session.exec(mail_statement))
+
+        heartbeats = self._list_heartbeats()
+        stale_window = timedelta(seconds=self.stale_after_seconds)
+        stale_or_degraded = [
+            hb for hb in heartbeats if hb.status == "degraded" or (current - _ensure_aware(hb.last_seen_at) > stale_window)
+        ]
+
+        return {
+            "generated_at": current.isoformat(),
+            "counts": {
+                "needs_review_cases": len(review_cases),
+                "ocr_trouble_items": len(ocr_items),
+                "intent_exception_runs": len(intent_items),
+                "unmatched_mail_items": len(unmatched_mail),
+                "heartbeat_exception_items": len(stale_or_degraded),
+            },
+            "needs_review_cases": [
+                {
+                    "case_id": case.id,
+                    "status": _case_status_text(case.status),
+                    "missing_materials": list(case.missing_materials_json or []),
+                    "updated_at": _iso_or_none(case.updated_at),
+                    "updated_ago": _relative_label(current, case.updated_at),
+                }
+                for case in review_cases
+            ],
+            "ocr_trouble_items": [
+                {
+                    "media_id": media.id,
+                    "session_id": media.session_id,
+                    "event_id": media.event_id,
+                    "ocr_status": media.ocr_status.value,
+                    "doc_type": media.doc_type or "-",
+                    "created_at": _iso_or_none(media.created_at),
+                    "created_ago": _relative_label(current, media.created_at),
+                }
+                for media in ocr_items
+            ],
+            "intent_exception_runs": [
+                {
+                    "intent_run_id": run.id,
+                    "case_id": run.case_id,
+                    "session_id": run.session_id,
+                    "execution_status": run.execution_status,
+                    "intent": _intent_text(run.result_intent),
+                    "used_rule_fallback": run.used_rule_fallback,
+                    "created_at": _iso_or_none(run.created_at),
+                    "created_ago": _relative_label(current, run.created_at),
+                    "llm_error": run.llm_error,
+                }
+                for run in intent_items
+            ],
+            "unmatched_mail_items": [
+                {
+                    "mail_id": mail.id,
+                    "subject": mail.subject or "(无主题)",
+                    "sender_address": mail.sender_address or "-",
+                    "received_at": _iso_or_none(mail.received_at or mail.created_at),
+                    "received_ago": _relative_label(current, mail.received_at or mail.created_at),
+                    "attachment_count": mail.attachment_count,
+                }
+                for mail in unmatched_mail
+            ],
+            "heartbeat_exception_items": [
+                {
+                    "worker_key": hb.worker_key,
+                    "worker_type": hb.worker_type,
+                    "status": hb.status,
+                    "current_stage": hb.current_stage or "-",
+                    "last_seen_at": _iso_or_none(hb.last_seen_at),
+                    "last_seen_ago": _relative_label(current, hb.last_seen_at),
+                    "last_error_summary": hb.last_error_summary,
+                    "backlog_count": hb.backlog_count,
+                }
+                for hb in stale_or_degraded
+            ],
         }
 
     def _count_open_cases(self) -> int:

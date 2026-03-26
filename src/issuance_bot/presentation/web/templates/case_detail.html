@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="refresh" content="{{ refresh_seconds }}" />
+    <title>案件详情 - {{ detail.case.id }}</title>
+    <link rel="stylesheet" href="/static/dashboard.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-main">
+        <div>
+          <h1>案件详情</h1>
+          <p class="subtitle">{{ detail.case.id }} · {{ detail.case.status }}</p>
+        </div>
+        <nav class="top-nav">
+          <a href="/">总览</a>
+          <a href="/exceptions">异常中心</a>
+        </nav>
+      </div>
+      <p>数据更新时间：{{ detail.generated_at }}</p>
+    </header>
+
+    <main class="page-stack">
+      <section class="card">
+        <h2>案件概览</h2>
+        <div class="detail-grid">
+          <div class="detail-item"><span>案件 ID</span><strong>{{ detail.case.id }}</strong></div>
+          <div class="detail-item"><span>状态</span><strong>{{ detail.case.status }}</strong></div>
+          <div class="detail-item"><span>来源会话</span><strong>{{ detail.case.source_session_id }}</strong></div>
+          <div class="detail-item"><span>产品线</span><strong>{{ detail.case.insurance_product_line }}</strong></div>
+          <div class="detail-item"><span>承保方</span><strong>{{ detail.case.carrier_code }}</strong></div>
+          <div class="detail-item"><span>客户名</span><strong>{{ detail.case.customer_display_name }}</strong></div>
+          <div class="detail-item"><span>支付状态</span><strong>{{ detail.case.payment_status }}</strong></div>
+          <div class="detail-item"><span>回传状态</span><strong>{{ detail.case.delivery_status }}</strong></div>
+          <div class="detail-item"><span>字段是否齐备</span><strong>{{ "是" if detail.case.required_fields_ready else "否" }}</strong></div>
+          <div class="detail-item"><span>意图置信度</span><strong>{{ detail.case.intent_confidence if detail.case.intent_confidence is not none else "-" }}</strong></div>
+          <div class="detail-item"><span>创建时间</span><strong>{{ detail.case.created_ago }}</strong></div>
+          <div class="detail-item"><span>最近更新时间</span><strong>{{ detail.case.updated_ago }}</strong></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>材料状态</h2>
+        <div class="detail-columns">
+          <div>
+            <h3>必需材料</h3>
+            <ul class="chip-list">
+              {% for item in detail.materials.required %}
+              <li>{{ item }}</li>
+              {% else %}
+              <li class="empty-chip">暂无</li>
+              {% endfor %}
+            </ul>
+          </div>
+          <div>
+            <h3>已收材料</h3>
+            <ul class="chip-list">
+              {% for item in detail.materials.received %}
+              <li class="chip-ok">{{ item }}</li>
+              {% else %}
+              <li class="empty-chip">暂无</li>
+              {% endfor %}
+            </ul>
+          </div>
+          <div>
+            <h3>缺失材料</h3>
+            <ul class="chip-list">
+              {% for item in detail.materials.missing %}
+              <li class="chip-warn">{{ item }}</li>
+              {% else %}
+              <li class="empty-chip">无缺失</li>
+              {% endfor %}
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>提取字段摘要</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>字段</th>
+                <th>值</th>
+                <th>来源</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in detail.extracted_fields %}
+              <tr>
+                <td>{{ item.field }}</td>
+                <td>{{ item.value }}</td>
+                <td>{{ item.source }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="3" class="empty">暂无提取字段</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>最近意图运行</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>意图</th>
+                <th>执行状态</th>
+                <th>触发原因</th>
+                <th>置信度</th>
+                <th>LLM 错误</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for run in detail.intent_runs %}
+              <tr>
+                <td>{{ run.created_ago }}</td>
+                <td>{{ run.intent }}</td>
+                <td>{{ run.execution_status }}</td>
+                <td>{{ run.trigger_reason }}</td>
+                <td>{{ run.confidence if run.confidence is not none else "-" }}</td>
+                <td>{{ run.llm_error or "-" }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="6" class="empty">暂无意图运行记录</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>关联邮件</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>邮件 ID</th>
+                <th>主题</th>
+                <th>发件人</th>
+                <th>接收时间</th>
+                <th>附件数</th>
+                <th>处理状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for mail in detail.related_mail_items %}
+              <tr>
+                <td>{{ mail.id }}</td>
+                <td>{{ mail.subject }}</td>
+                <td>{{ mail.sender_address }}</td>
+                <td>{{ mail.received_ago }}</td>
+                <td>{{ mail.attachment_count }}</td>
+                <td>{{ mail.processed_status }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="6" class="empty">暂无已关联邮件</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>时间线</h2>
+        <ul class="simple-list">
+          {% for item in detail.timeline %}
+          <li>
+            <div class="item-title">{{ item.label }}</div>
+            <div class="item-detail">{{ item.ago }}</div>
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+    </main>
+
+    <footer class="footnote">
+      <p>详情页自动刷新，仅展示数据库中的案件、意图、邮件和材料状态。</p>
+    </footer>
+  </body>
+</html>

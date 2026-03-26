@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="refresh" content="{{ refresh_seconds }}" />
+    <title>异常中心</title>
+    <link rel="stylesheet" href="/static/dashboard.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-main">
+        <div>
+          <h1>异常中心</h1>
+          <p class="subtitle">聚合所有需要人工关注的异常明细</p>
+        </div>
+        <nav class="top-nav">
+          <a href="/">总览</a>
+        </nav>
+      </div>
+      <p>数据更新时间：{{ exceptions.generated_at }}</p>
+    </header>
+
+    <main class="page-stack">
+      <section class="metrics card">
+        <h2>异常计数</h2>
+        <div class="metric-grid">
+          <div class="metric-item"><span class="label">人工介入案件</span><strong>{{ exceptions.counts.needs_review_cases }}</strong></div>
+          <div class="metric-item"><span class="label">OCR 异常项</span><strong>{{ exceptions.counts.ocr_trouble_items }}</strong></div>
+          <div class="metric-item"><span class="label">意图异常运行</span><strong>{{ exceptions.counts.intent_exception_runs }}</strong></div>
+          <div class="metric-item"><span class="label">心跳异常</span><strong>{{ exceptions.counts.heartbeat_exception_items }}</strong></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>需要人工介入案件</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>案件 ID</th>
+                <th>状态</th>
+                <th>缺失材料</th>
+                <th>最近更新</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in exceptions.needs_review_cases %}
+              <tr>
+                <td><a href="/cases/{{ item.case_id }}">{{ item.case_id }}</a></td>
+                <td>{{ item.status }}</td>
+                <td>{{ item.missing_materials | join(", ") if item.missing_materials else "-" }}</td>
+                <td>{{ item.updated_ago }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="4" class="empty">暂无人工介入案件</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>OCR 异常与积压</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>媒体 ID</th>
+                <th>会话</th>
+                <th>状态</th>
+                <th>证件类型</th>
+                <th>创建时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in exceptions.ocr_trouble_items %}
+              <tr>
+                <td>{{ item.media_id }}</td>
+                <td>{{ item.session_id }}</td>
+                <td>{{ item.ocr_status }}</td>
+                <td>{{ item.doc_type }}</td>
+                <td>{{ item.created_ago }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="5" class="empty">暂无 OCR 异常</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>意图异常运行</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>运行 ID</th>
+                <th>案件</th>
+                <th>会话</th>
+                <th>执行状态</th>
+                <th>意图</th>
+                <th>时间</th>
+                <th>错误</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in exceptions.intent_exception_runs %}
+              <tr>
+                <td>{{ item.intent_run_id }}</td>
+                <td>
+                  {% if item.case_id %}
+                  <a href="/cases/{{ item.case_id }}">{{ item.case_id }}</a>
+                  {% else %}
+                  -
+                  {% endif %}
+                </td>
+                <td>{{ item.session_id }}</td>
+                <td>{{ item.execution_status }}</td>
+                <td>{{ item.intent }}</td>
+                <td>{{ item.created_ago }}</td>
+                <td>{{ item.llm_error or "-" }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="7" class="empty">暂无意图异常</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>未关联邮件</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>邮件 ID</th>
+                <th>主题</th>
+                <th>发件人</th>
+                <th>接收时间</th>
+                <th>附件数</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in exceptions.unmatched_mail_items %}
+              <tr>
+                <td>{{ item.mail_id }}</td>
+                <td>{{ item.subject }}</td>
+                <td>{{ item.sender_address }}</td>
+                <td>{{ item.received_ago }}</td>
+                <td>{{ item.attachment_count }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="5" class="empty">暂无未关联邮件</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>工作器异常</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>工作器</th>
+                <th>状态</th>
+                <th>阶段</th>
+                <th>最近心跳</th>
+                <th>积压</th>
+                <th>错误摘要</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in exceptions.heartbeat_exception_items %}
+              <tr>
+                <td>{{ item.worker_type }}</td>
+                <td>{{ item.status }}</td>
+                <td>{{ item.current_stage }}</td>
+                <td>{{ item.last_seen_ago }}</td>
+                <td>{{ item.backlog_count }}</td>
+                <td>{{ item.last_error_summary or "-" }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="6" class="empty">暂无工作器异常</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footnote">
+      <p>异常中心自动刷新，用于集中查看需要人工介入的案件、OCR、意图、邮件和心跳异常。</p>
+    </footer>
+  </body>
+</html>

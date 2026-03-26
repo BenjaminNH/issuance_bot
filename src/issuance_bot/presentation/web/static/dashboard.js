@@ -41,7 +41,7 @@
           : "-";
         return (
           "<tr>" +
-          "<td>" + escapeHtml(item.case_id) + "</td>" +
+          '<td><a href="/cases/' + encodeURIComponent(item.case_id) + '">' + escapeHtml(item.case_id) + "</a></td>" +
           "<td>" + escapeHtml(item.status) + "</td>" +
           "<td>" + escapeHtml(item.carrier_code || "-") + "</td>" +
           "<td>" + missing + "</td>" +
