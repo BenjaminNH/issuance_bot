@@ -496,6 +496,52 @@ class BpicMotorAdapter:
             finally:
                 context.close()
 
+    def open_manual_profile(self, *, target: str = "proposalnew") -> dict[str, Any]:
+        missing = self.configuration_requirements()
+        if missing:
+            return {
+                "status": "not_configured",
+                "summary": "BPIC manual profile launcher requires browser paths and base URL first.",
+                "missing_requirements": missing,
+            }
+
+        assert self.browser_profile_dir is not None
+        assert self.base_url is not None
+
+        if not self.browser_profile_dir.exists():
+            return {
+                "status": "missing_profile",
+                "summary": "BPIC browser profile does not exist yet. Run bpic-login-bootstrap first.",
+                "browser_profile_dir": str(self.browser_profile_dir),
+            }
+
+        target_url = self.base_url if target == "home" else _proposalnew_url(self.base_url)
+
+        with sync_playwright() as playwright:
+            context = playwright.firefox.launch_persistent_context(
+                user_data_dir=str(self.browser_profile_dir),
+                headless=False,
+                viewport={"width": 1600, "height": 1400},
+            )
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(target_url, wait_until="domcontentloaded", timeout=120000)
+                page.bring_to_front()
+                while context.pages:
+                    try:
+                        context.pages[0].wait_for_timeout(1000)
+                    except PlaywrightError:
+                        break
+            finally:
+                context.close()
+
+        return {
+            "status": "opened",
+            "summary": "Opened BPIC manual profile.",
+            "browser_profile_dir": str(self.browser_profile_dir),
+            "target_url": target_url,
+        }
+
     def prepare_case(self, case: IssuanceCase) -> PreparationResult:
         missing_case_fields = [
             field_name for field_name in BPIC_REQUIRED_CASE_FIELDS if field_name not in case.received_materials_json

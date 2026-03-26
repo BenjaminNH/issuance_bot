@@ -277,10 +277,12 @@
   - `storage_state` 单独回放检测结果
   - 推荐复用方式：`storage_state_only` 或 `profile_plus_storage_state`
 - BPIC 登录引导命令现在会输出人可读的实时提示，而不是只在最后输出 JSON
+- 已补充手动探索入口，可直接复用保存好的 Firefox profile 打开可见浏览器，供人工进入出单网站梳理流程
 
 当前命令入口：
 
 - `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 300 --poll-seconds 5`
+- `issuance-bot bpic-open-manual-profile --target proposalnew`
 
 ## 6. 当前尚未完成部分
 
@@ -342,6 +344,8 @@
 - `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 300 --poll-seconds 5`
 - 若只想先生成二维码与分享图，不等待扫码：
   - `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 0`
+- 若想直接复用已保存 profile 打开可见 Firefox 手动探索页面：
+  - `issuance-bot bpic-open-manual-profile --target proposalnew`
 
 主要产物：
 

@@ -186,6 +186,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Print the final BPIC login bootstrap result as JSON.",
     )
 
+    bpic_manual_profile_parser = subparsers.add_parser(
+        "bpic-open-manual-profile",
+        help="Open a visible Firefox window using the saved BPIC browser profile for manual exploration.",
+    )
+    bpic_manual_profile_parser.add_argument(
+        "--target",
+        choices=("home", "proposalnew"),
+        default="proposalnew",
+        help="Which BPIC page to open with the saved profile.",
+    )
+
     return parser
 
 
@@ -283,6 +294,19 @@ def _print_bpic_login_result(result: dict[str, object], *, as_json: bool) -> Non
         print("管理员扫码成功后，请保持命令继续运行直到出现“登录完成”。")
     else:
         print(str(result.get("summary") or status))
+
+
+def _print_bpic_manual_profile_result(result: dict[str, object]) -> None:
+    status = str(result.get("status") or "")
+    if status == "opened":
+        print("已打开 BPIC 手动操作浏览器。")
+    else:
+        print("未能打开 BPIC 手动操作浏览器。")
+    if result.get("browser_profile_dir"):
+        print(f"浏览器目录: {result['browser_profile_dir']}")
+    if result.get("target_url"):
+        print(f"目标页面: {result['target_url']}")
+    print(str(result.get("summary") or "关闭浏览器窗口后命令结束。"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -462,6 +486,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         _print_bpic_login_result(_json_payload(result), as_json=bool(args.json))
         return 0
+
+    if args.command == "bpic-open-manual-profile":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = BpicMotorAdapter.from_settings(context.settings)
+        print("正在打开 BPIC 手动操作浏览器，关闭浏览器窗口后命令结束。", flush=True)
+        result = adapter.open_manual_profile(target=str(args.target))
+        payload = _json_payload(result)
+        _print_bpic_manual_profile_result(payload)
+        return 0 if payload.get("status") == "opened" else 1
 
     parser.error(f"Unsupported command: {args.command}")
     return 2
