@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -17,7 +18,35 @@ def create_engine_for_settings(settings: AppSettings, *, echo: bool = False) -> 
 
 def init_db(engine: Engine) -> None:
     SQLModel.metadata.create_all(engine)
+    _upgrade_sqlite_schema(engine)
 
 
 def session_scope(engine: Engine) -> Session:
     return Session(engine)
+
+
+def _upgrade_sqlite_schema(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+
+    migrations: dict[str, list[tuple[str, str]]] = {
+        "intentrun": [
+            ("execution_status", "ALTER TABLE intentrun ADD COLUMN execution_status VARCHAR NOT NULL DEFAULT 'completed'"),
+            ("used_rule_fallback", "ALTER TABLE intentrun ADD COLUMN used_rule_fallback BOOLEAN NOT NULL DEFAULT 0"),
+            ("llm_error", "ALTER TABLE intentrun ADD COLUMN llm_error TEXT"),
+            ("fallback_preview_json", "ALTER TABLE intentrun ADD COLUMN fallback_preview_json JSON"),
+            ("updated_at", "ALTER TABLE intentrun ADD COLUMN updated_at DATETIME"),
+        ],
+    }
+
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    with engine.begin() as connection:
+        for table_name, column_migrations in migrations.items():
+            if table_name not in existing_tables:
+                continue
+            existing_columns = {column["name"] for column in inspector.get_columns(table_name)}
+            for column_name, statement in column_migrations:
+                if column_name in existing_columns:
+                    continue
+                connection.execute(text(statement))
