@@ -87,7 +87,7 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
     assert "二维码已生成，请转给管理员扫码。" in captured_io.out
     assert str(tmp_path / "qr.png") in captured_io.out
     assert "二维码已准备好。" in captured_io.out
-    assert "二维码过期时间: 2026-03-26T11:03:09+08:00" in captured_io.out
+    assert "二维码过期时间: 2026-03-26 11:03:09（北京时间）" in captured_io.out
 
 
 def test_cli_bpic_login_bootstrap_can_print_json(monkeypatch, capsys, tmp_path: Path) -> None:

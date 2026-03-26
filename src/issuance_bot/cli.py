@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, is_dataclass
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -198,7 +199,18 @@ def _json_payload(value: object) -> dict[str, object]:
     raise TypeError(f"Unsupported JSON payload type: {type(value)!r}")
 
 
+def _format_beijing_time(value: object) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    return f"{parsed.strftime('%Y-%m-%d %H:%M:%S')}（北京时间）"
+
+
 def _emit_progress(stage: str, payload: dict[str, object]) -> None:
+    qr_expires_at = _format_beijing_time(payload.get("qr_expires_at"))
     lines: list[str]
     if stage == "bootstrap_start":
         lines = [
@@ -211,7 +223,7 @@ def _emit_progress(stage: str, payload: dict[str, object]) -> None:
         lines = [
             "二维码已生成，请转给管理员扫码。",
             f"二维码路径: {payload.get('qr_image_path')}",
-            f"二维码过期时间: {payload.get('qr_expires_at')}",
+            f"二维码过期时间: {qr_expires_at}",
             f"页面截图: {payload.get('page_screenshot_path')}",
         ]
     elif stage == "waiting_for_scan":
@@ -230,7 +242,7 @@ def _emit_progress(stage: str, payload: dict[str, object]) -> None:
         lines = [
             "等待扫码超时，这次没有检测到登录完成。",
             f"二维码路径: {payload.get('qr_image_path')}",
-            f"二维码过期时间: {payload.get('qr_expires_at')}",
+            f"二维码过期时间: {qr_expires_at}",
         ]
     else:
         lines = [f"[{stage}] {json.dumps(payload, ensure_ascii=False)}"]
@@ -262,8 +274,9 @@ def _print_bpic_login_result(result: dict[str, object], *, as_json: bool) -> Non
         print("二维码已准备好。")
         if result.get("qr_image_path"):
             print(f"二维码路径: {result['qr_image_path']}")
-        if result.get("qr_expires_at"):
-            print(f"二维码过期时间: {result['qr_expires_at']}")
+        qr_expires_at = _format_beijing_time(result.get("qr_expires_at"))
+        if qr_expires_at:
+            print(f"二维码过期时间: {qr_expires_at}")
         print("管理员扫码成功后，请保持命令继续运行直到出现“登录完成”。")
     else:
         print(str(result.get("summary") or status))
