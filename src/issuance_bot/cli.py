@@ -179,6 +179,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=5,
         help="Polling interval used while waiting for scan completion.",
     )
+    bpic_login_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the final BPIC login bootstrap result as JSON.",
+    )
 
     return parser
 
@@ -194,11 +199,74 @@ def _json_payload(value: object) -> dict[str, object]:
 
 
 def _emit_progress(stage: str, payload: dict[str, object]) -> None:
-    message = {
-        "stage": stage,
-        **payload,
-    }
-    print(json.dumps(message, ensure_ascii=False), file=sys.stderr, flush=True)
+    lines: list[str]
+    if stage == "bootstrap_start":
+        lines = [
+            "BPIC 登录引导已启动。",
+            f"浏览器目录: {payload.get('browser_profile_dir')}",
+            f"登录态文件: {payload.get('storage_state_path')}",
+            f"等待扫码秒数: {payload.get('wait_for_scan_seconds')}",
+        ]
+    elif stage == "qr_ready":
+        lines = [
+            "二维码已生成，请转给管理员扫码。",
+            f"二维码路径: {payload.get('qr_image_path')}",
+            f"二维码过期时间: {payload.get('qr_expires_at')}",
+            f"页面截图: {payload.get('page_screenshot_path')}",
+        ]
+    elif stage == "waiting_for_scan":
+        lines = [
+            f"正在等待扫码，最长等待 {payload.get('wait_for_scan_seconds')} 秒。",
+            "扫码成功后会自动导出登录态，不需要手动确认。",
+        ]
+    elif stage == "authenticated":
+        lines = [
+            "检测到登录成功，已导出登录态。",
+            f"登录态文件: {payload.get('storage_state_path')}",
+            f"分析文件: {payload.get('bootstrap_state_path')}",
+            f"推荐复用方式: {payload.get('preferred_reuse_mode') or 'profile_plus_storage_state'}",
+        ]
+    elif stage == "scan_timeout":
+        lines = [
+            "等待扫码超时，这次没有检测到登录完成。",
+            f"二维码路径: {payload.get('qr_image_path')}",
+            f"二维码过期时间: {payload.get('qr_expires_at')}",
+        ]
+    else:
+        lines = [f"[{stage}] {json.dumps(payload, ensure_ascii=False)}"]
+
+    for line in lines:
+        if line and not line.endswith(": None"):
+            print(line, flush=True)
+
+
+def _print_bpic_login_result(result: dict[str, object], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+
+    print("")
+    status = str(result.get("status"))
+    if status == "authenticated":
+        print("BPIC 登录完成。")
+        if result.get("storage_state_path"):
+            print(f"登录态文件: {result['storage_state_path']}")
+        diagnostics = result.get("diagnostics")
+        if isinstance(diagnostics, dict):
+            if diagnostics.get("bootstrap_state_path"):
+                print(f"分析文件: {diagnostics['bootstrap_state_path']}")
+            replay = diagnostics.get("storage_state_replay")
+            if isinstance(replay, dict):
+                print(f"storage_state 回放结果: {replay.get('proposal_page_state')}")
+    elif status == "qr_ready":
+        print("二维码已准备好。")
+        if result.get("qr_image_path"):
+            print(f"二维码路径: {result['qr_image_path']}")
+        if result.get("qr_expires_at"):
+            print(f"二维码过期时间: {result['qr_expires_at']}")
+        print("管理员扫码成功后，请保持命令继续运行直到出现“登录完成”。")
+    else:
+        print(str(result.get("summary") or status))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -376,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
             poll_interval_seconds=int(args.poll_seconds),
             progress_callback=_emit_progress,
         )
-        print(json.dumps(_json_payload(result), ensure_ascii=False, indent=2))
+        _print_bpic_login_result(_json_payload(result), as_json=bool(args.json))
         return 0
 
     parser.error(f"Unsupported command: {args.command}")

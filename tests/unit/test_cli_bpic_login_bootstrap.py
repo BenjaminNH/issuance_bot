@@ -78,13 +78,61 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
     )
 
     captured_io = capsys.readouterr()
-    payload = json.loads(captured_io.out)
     assert exit_code == 0
     assert context.initialized is True
     assert captured["username"] == "user-001"
     assert captured["password"] == "secret-001"
     assert captured["wait_for_scan_seconds"] == 30
     assert captured["poll_interval_seconds"] == 3
-    assert "\"stage\": \"qr_ready\"" in captured_io.err
+    assert "二维码已生成，请转给管理员扫码。" in captured_io.out
+    assert str(tmp_path / "qr.png") in captured_io.out
+    assert "二维码已准备好。" in captured_io.out
+    assert "二维码过期时间: 2026-03-26T11:03:09+08:00" in captured_io.out
+
+
+def test_cli_bpic_login_bootstrap_can_print_json(monkeypatch, capsys, tmp_path: Path) -> None:
+    context = _FakeContext(tmp_path)
+
+    monkeypatch.setattr(cli, "build_app_context", lambda env_file=None, echo_sql=False: context)
+
+    class _FakeAdapter:
+        @classmethod
+        def from_settings(cls, settings: object) -> "_FakeAdapter":
+            return cls()
+
+        def bootstrap_login(
+            self,
+            *,
+            username: str | None,
+            password: str | None,
+            wait_for_scan_seconds: int,
+            poll_interval_seconds: int,
+            progress_callback=None,
+        ) -> object:
+            return SimpleNamespace(
+                status="qr_ready",
+                summary="QR code captured and waiting for scan.",
+                qr_image_path=str(tmp_path / "qr.png"),
+                qr_expires_at="2026-03-26T11:03:09+08:00",
+                storage_state_path=None,
+                page_screenshot_path=str(tmp_path / "page.png"),
+                diagnostics={"login_state": "awaiting_scan"},
+            )
+
+    monkeypatch.setattr(cli, "BpicMotorAdapter", _FakeAdapter)
+
+    exit_code = cli.main(
+        [
+            "bpic-login-bootstrap",
+            "--username",
+            "user-001",
+            "--password",
+            "secret-001",
+            "--json",
+        ]
+    )
+
+    captured_io = capsys.readouterr()
+    payload = json.loads(captured_io.out)
+    assert exit_code == 0
     assert payload["status"] == "qr_ready"
-    assert payload["qr_image_path"].endswith("qr.png")
