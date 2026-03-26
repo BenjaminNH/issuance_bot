@@ -48,4 +48,6 @@ V1 的推荐落地路线是：
 当前代码已经前进到：
 
 - 微信 -> 事件 -> OCR -> Intent/Case 的最小单进程 pipeline
-- 下一阶段重点不再是底座迁移，而是保险业务编排与首个 carrier adapter
+- underwriting worker 已经接入 `bpic_motor` carrier 边界
+- `bpic-login-bootstrap` 已可生成二维码、分享图、等待扫码、自动导出登录态与登录依赖分析
+- 下一阶段重点不再是底座迁移，而是把 BPIC 登录恢复与正式录单流程接进主执行链

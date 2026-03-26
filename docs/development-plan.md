@@ -259,23 +259,47 @@
 - Pipeline 单次入口：
   - `issuance-bot pipeline-sync-once --session testbot`
 
+### 5.9 BPIC 登录 Bootstrap
+
+已完成：
+
+- `bpic_motor` adapter 的本地浏览器登录 bootstrap
+- 支持账号密码进入登录页并生成二维码
+- 支持额外生成一张“上方二维码 + 下方过期时间”的分享图，便于直接转给管理员扫码
+- 二维码扫码成功后自动检测登录完成，不需要人工按确认键
+- 自动导出：
+  - `var/browser/bpic_storage_state.json`
+  - `var/browser/bpic_motor_profile/`
+  - `var/diagnostics/bpic_motor/login-bootstrap-state.json`
+- `login-bootstrap-state.json` 现已包含：
+  - cookies 与 localStorage 的依赖分析
+  - 候选认证项识别
+  - `storage_state` 单独回放检测结果
+  - 推荐复用方式：`storage_state_only` 或 `profile_plus_storage_state`
+- BPIC 登录引导命令现在会输出人可读的实时提示，而不是只在最后输出 JSON
+
+当前命令入口：
+
+- `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 300 --poll-seconds 5`
+
 ## 6. 当前尚未完成部分
 
 1. `IntentRun` 从最小规则版升级到更完整的“候选窗口 + LLM”版
 2. `IssuanceCase` 更完整的字段缺口判断与状态推进（当前已完成摩托车产品线的最小材料与意外险金额规则）
 3. OCR 失败后的 VLM 兜底
-4. 保险网站 adapter 正式实现
-5. Gmail 与 Case 的正式关联（当前已完成邮件与附件入库，未完成正式匹配）
-6. 保单附件解析、解压、回传闭环
-7. Web UI
-8. Excel 台账
+4. 保险网站 adapter 的正式录单、试算、提交流程
+5. 登录过期时从 underwriting 主流程自动触发 BPIC 登录 bootstrap
+6. Gmail 与 Case 的正式关联（当前已完成邮件与附件入库，未完成正式匹配）
+7. 保单附件解析、解压、回传闭环
+8. Web UI
+9. Excel 台账
 
 ## 7. 当前建议的下一步顺序
 
 建议按以下顺序继续：
 
-1. 把产品线规则继续从 `motorcycle` 单独抽象出来，为后续汽车保险保留扩展位
-2. 开始第一个保险网站 adapter
+1. 把 BPIC 登录过期判定与 `bpic-login-bootstrap` 自动触发正式接进 underwriting worker
+2. 开始 BPIC 正式录单、试算、提交流程
 3. 补 Gmail 到 Case 的正式匹配规则
 4. 再补保单附件处理、解压和回传
 5. 最后做 Web UI 与台账
@@ -312,6 +336,22 @@
 ### 8.7 Gmail OAuth Bootstrap
 
 - `issuance-bot-gmail-oauth-bootstrap --help`
+
+### 8.8 BPIC Login Bootstrap
+
+- `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 300 --poll-seconds 5`
+- 若只想先生成二维码与分享图，不等待扫码：
+  - `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 0`
+
+主要产物：
+
+- `var/diagnostics/bpic_motor/login-qr.png`
+- `var/diagnostics/bpic_motor/login-qr-share.png`
+- `var/diagnostics/bpic_motor/login-page.png`
+- `var/diagnostics/bpic_motor/login-page.html`
+- `var/browser/bpic_storage_state.json`
+- `var/browser/bpic_motor_profile/`
+- `var/diagnostics/bpic_motor/login-bootstrap-state.json`
 
 ## 9. 当前关键约束
 
