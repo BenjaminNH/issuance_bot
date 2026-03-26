@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>出单监控台</title>
+    <link rel="stylesheet" href="/static/dashboard.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>出单监控台</h1>
+      <p id="generatedAt">数据更新时间：--</p>
+    </header>
+
+    <main class="layout">
+      <section class="metrics card">
+        <h2>核心指标</h2>
+        <div class="metric-grid">
+          <div class="metric-item">
+            <span class="label">Open Cases</span>
+            <strong id="metric-open-cases">0</strong>
+          </div>
+          <div class="metric-item">
+            <span class="label">OCR Backlog</span>
+            <strong id="metric-ocr-backlog">0</strong>
+          </div>
+          <div class="metric-item">
+            <span class="label">Mail Unmatched</span>
+            <strong id="metric-mail-unmatched">0</strong>
+          </div>
+          <div class="metric-item">
+            <span class="label">Needs Review</span>
+            <strong id="metric-needs-review">0</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="bottlenecks card">
+        <h2>链路阻塞与待办</h2>
+        <ul id="bottleneck-list" class="simple-list"></ul>
+      </section>
+
+      <section class="cases card">
+        <h2>重点案件队列</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Case ID</th>
+                <th>状态</th>
+                <th>承保方</th>
+                <th>缺失材料</th>
+                <th>支付</th>
+                <th>回传</th>
+                <th>更新时间</th>
+              </tr>
+            </thead>
+            <tbody id="case-queue-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="workers card">
+        <h2>工作器数据新鲜度</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>工作器</th>
+                <th>健康状态</th>
+                <th>当前阶段</th>
+                <th>最近心跳</th>
+                <th>最近成功</th>
+                <th>积压</th>
+                <th>累计处理</th>
+              </tr>
+            </thead>
+            <tbody id="worker-status-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="signals card">
+        <h2>介入信号</h2>
+        <ul id="signal-list" class="simple-list"></ul>
+      </section>
+    </main>
+
+    <footer class="footnote">
+      <p>Web UI 只读数据库，不直接控制微信或出单执行机。</p>
+    </footer>
+
+    <script>
+      window.__DASHBOARD_INITIAL__ = {{ snapshot | tojson }};
+      window.__DASHBOARD_REFRESH_SECONDS__ = {{ refresh_seconds }};
+    </script>
+    <script src="/static/dashboard.js"></script>
+  </body>
+</html>

@@ -38,6 +38,39 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Enable SQLAlchemy echo when initializing the database.",
     )
 
+    webui_parser = subparsers.add_parser(
+        "webui",
+        help="Start local read-only Web UI monitor server.",
+    )
+    webui_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host for Web UI server.",
+    )
+    webui_parser.add_argument(
+        "--port",
+        type=int,
+        default=8787,
+        help="Bind port for Web UI server.",
+    )
+    webui_parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Enable auto-reload for local development.",
+    )
+    webui_parser.add_argument(
+        "--refresh-seconds",
+        type=int,
+        default=8,
+        help="Dashboard auto-refresh interval in seconds.",
+    )
+    webui_parser.add_argument(
+        "--stale-after-seconds",
+        type=int,
+        default=90,
+        help="Heartbeat staleness threshold in seconds.",
+    )
+
     channel_sync_parser = subparsers.add_parser(
         "channel-sync-once",
         help="Run a single unread-driven WeChat sync and persist new events.",
@@ -309,6 +342,27 @@ def _print_bpic_manual_profile_result(result: dict[str, object]) -> None:
     print(str(result.get("summary") or "关闭浏览器窗口后命令结束。"))
 
 
+def _build_webui_app(*, engine: object, refresh_seconds: int, stale_after_seconds: int) -> object:
+    from issuance_bot.presentation.web import create_web_app
+
+    return create_web_app(
+        engine=engine,
+        refresh_seconds=refresh_seconds,
+        stale_after_seconds=stale_after_seconds,
+    )
+
+
+def _run_webui_server(*, app: object, host: str, port: int, reload: bool) -> None:
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        reload=reload,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -338,6 +392,22 @@ def main(argv: list[str] | None = None) -> int:
                 ensure_ascii=False,
                 indent=2,
             )
+        )
+        return 0
+
+    if args.command == "webui":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        app = _build_webui_app(
+            engine=context.engine,
+            refresh_seconds=max(int(args.refresh_seconds), 1),
+            stale_after_seconds=max(int(args.stale_after_seconds), 1),
+        )
+        _run_webui_server(
+            app=app,
+            host=str(args.host),
+            port=int(args.port),
+            reload=bool(args.reload),
         )
         return 0
 

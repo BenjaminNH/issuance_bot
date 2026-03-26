@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115,<1.0",
   "httpx>=0.28,<0.29",
+  "jinja2>=3.1,<4.0",
   "openpyxl>=3.1,<4.0",
   "pillow>=11.0,<13.0",
   "playwright>=1.55,<2.0",
@@ -19,6 +20,7 @@ dependencies = [
   "pywin32>=308",
   "pywinauto>=0.6.8,<0.7.0",
   "sqlmodel>=0.0.22,<0.1",
+  "uvicorn>=0.34,<1.0",
 ]
 
 [project.optional-dependencies]
@@ -37,6 +39,9 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["issuance_bot*"]
+
+[tool.setuptools.package-data]
+"issuance_bot.presentation.web" = ["templates/*.html", "static/*.css", "static/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,1 +1,3 @@
-"""Local web UI package placeholder."""
+from issuance_bot.presentation.web.app import create_web_app
+
+__all__ = ["create_web_app"]
