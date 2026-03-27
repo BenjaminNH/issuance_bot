@@ -439,6 +439,7 @@ class BpicMotorAdapter:
                 deadline = time.monotonic() + max(wait_for_scan_seconds, 0)
                 report("waiting_for_scan", wait_for_scan_seconds=wait_for_scan_seconds)
                 latest_probe: dict[str, Any] = {"proposal_page_state": "awaiting_scan"}
+                last_reported_page_state = "awaiting_scan"
                 while time.monotonic() < deadline:
                     latest_probe = self._probe_workbench(context)
                     if latest_probe["proposal_page_state"] == "workbench_ready":
@@ -476,6 +477,13 @@ class BpicMotorAdapter:
                                 **latest_probe,
                             },
                         )
+                    if latest_probe["proposal_page_state"] != last_reported_page_state:
+                        report(
+                            "scan_observation",
+                            proposal_page_state=latest_probe["proposal_page_state"],
+                            proposal_final_url=latest_probe.get("proposal_final_url"),
+                        )
+                        last_reported_page_state = str(latest_probe["proposal_page_state"])
                     page.wait_for_timeout(max(poll_interval_seconds, 1) * 1000)
 
                 report(

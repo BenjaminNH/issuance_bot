@@ -52,6 +52,13 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
                         "qr_expires_at": "2026-03-26T11:03:09+08:00",
                     },
                 )
+                progress_callback(
+                    "scan_observation",
+                    {
+                        "proposal_page_state": "shell_reached",
+                        "proposal_final_url": "https://biz.bpic.com.cn/motor/pspcc/app/#/proposal/proposalnew/",
+                    },
+                )
             return SimpleNamespace(
                 status="qr_ready",
                 summary="QR code captured and waiting for scan.",
@@ -89,6 +96,7 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
     assert "二维码已生成，请转给管理员扫码。" in captured_io.out
     assert str(tmp_path / "qr.png") in captured_io.out
     assert str(tmp_path / "qr-share.png") in captured_io.out
+    assert "检测到页面只进入了 proposalnew 骨架，还没有拿到真实登录态。" in captured_io.out
     assert "二维码已准备好。" in captured_io.out
     assert "二维码过期时间: 2026-03-26 11:03:09（北京时间）" in captured_io.out
 

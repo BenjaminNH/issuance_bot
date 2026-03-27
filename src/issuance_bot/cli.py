@@ -299,6 +299,28 @@ def _emit_progress(stage: str, payload: dict[str, object]) -> None:
             f"正在等待扫码，最长等待 {payload.get('wait_for_scan_seconds')} 秒。",
             "扫码成功后会自动导出登录态，不需要手动确认。",
         ]
+    elif stage == "scan_observation":
+        observed_state = str(payload.get("proposal_page_state") or "")
+        if observed_state == "login_required":
+            lines = [
+                "检测到页面回到了登录表单，说明二维码没有形成可复用登录态。",
+                f"当前页面: {payload.get('proposal_final_url')}",
+            ]
+        elif observed_state == "shell_reached":
+            lines = [
+                "检测到页面只进入了 proposalnew 骨架，还没有拿到真实登录态。",
+                f"当前页面: {payload.get('proposal_final_url')}",
+            ]
+        elif observed_state == "shell_loading":
+            lines = [
+                "检测到页面仍在加载壳层，继续等待状态稳定。",
+                f"当前页面: {payload.get('proposal_final_url')}",
+            ]
+        else:
+            lines = [
+                f"检测到扫码后的页面状态: {observed_state}",
+                f"当前页面: {payload.get('proposal_final_url')}",
+            ]
     elif stage == "authenticated":
         lines = [
             "检测到登录成功，已导出登录态。",
