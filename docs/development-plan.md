@@ -353,12 +353,14 @@
   - 推荐复用方式：`storage_state_only` 或 `profile_plus_storage_state`
 - BPIC 登录引导命令现在会输出人可读的实时提示，而不是只在最后输出 JSON
 - 已补充手动探索入口，可直接复用保存好的 Firefox profile 打开可见浏览器，供人工进入出单网站梳理流程
+- 已补充手动登录导出入口，可打开可见浏览器供人工完成登录，并在回车确认后立即导出与分析会话
 - 已补充保活入口，可周期性探测 `proposalnew` 是否仍可进入，并在每次成功心跳后刷新 `storage_state`
 
 当前命令入口：
 
 - `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 300 --poll-seconds 5`
 - `issuance-bot bpic-open-manual-profile --target proposalnew`
+- `issuance-bot bpic-manual-login-export --target home`
 - `issuance-bot bpic-session-keepalive --interval-seconds 240`
 
 ## 6. 当前尚未完成部分
@@ -432,6 +434,8 @@
   - `issuance-bot bpic-login-bootstrap --username <user> --password <password> --wait-seconds 0`
 - 若想直接复用已保存 profile 打开可见 Firefox 手动探索页面：
   - `issuance-bot bpic-open-manual-profile --target proposalnew`
+- 若想让人工在可见浏览器里完成登录，再由系统导出登录态：
+  - `issuance-bot bpic-manual-login-export --target home`
 - 若想在登录成功后持续保活会话：
   - `issuance-bot bpic-session-keepalive --interval-seconds 240`
 - 若只想试跑有限次数的保活心跳：
@@ -446,6 +450,8 @@
 - `var/browser/bpic_storage_state.json`
 - `var/browser/bpic_motor_profile/`
 - `var/diagnostics/bpic_motor/login-bootstrap-state.json`
+- `var/diagnostics/bpic_motor/manual-login-page.png`
+- `var/diagnostics/bpic_motor/manual-login-page.html`
 - `var/diagnostics/bpic_motor/session-keepalive-state.json`
 
 ## 9. 当前关键约束

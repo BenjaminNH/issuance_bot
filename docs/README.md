@@ -57,5 +57,6 @@ V1 的推荐落地路线是：
 - underwriting worker 已经接入 `bpic_motor` carrier 边界
 - `bpic-login-bootstrap` 已可生成二维码、分享图、等待扫码、自动导出登录态与登录依赖分析
 - `bpic-open-manual-profile` 已可直接复用保存好的 BPIC Firefox profile 打开可见浏览器，便于人工梳理出单流程
+- `bpic-manual-login-export` 已可打开可见浏览器供人工完成登录，并在回车确认后立即导出和分析登录态
 - `bpic-session-keepalive` 已可定时探测登录是否仍然有效，并在每次心跳后刷新 `storage_state`
 - 下一阶段重点不再是底座迁移，而是把 BPIC 登录恢复、正式录单流程、邮件正式匹配与保单回传接进主执行链

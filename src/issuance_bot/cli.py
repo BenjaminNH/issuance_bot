@@ -230,6 +230,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Which BPIC page to open with the saved profile.",
     )
 
+    bpic_manual_login_export_parser = subparsers.add_parser(
+        "bpic-manual-login-export",
+        help="Open a visible BPIC browser window, let a human finish login, then export and analyze the session after Enter is pressed.",
+    )
+    bpic_manual_login_export_parser.add_argument(
+        "--target",
+        choices=("home", "proposalnew"),
+        default="home",
+        help="Which BPIC page to open before the human starts manual login.",
+    )
+
     bpic_keepalive_parser = subparsers.add_parser(
         "bpic-session-keepalive",
         help="Keep the saved BPIC browser profile warm by periodically checking proposalnew and refreshing storage state.",
@@ -385,6 +396,28 @@ def _print_bpic_manual_profile_result(result: dict[str, object]) -> None:
     if result.get("target_url"):
         print(f"目标页面: {result['target_url']}")
     print(str(result.get("summary") or "关闭浏览器窗口后命令结束。"))
+
+
+def _print_bpic_manual_login_export_result(result: dict[str, object]) -> None:
+    status = str(result.get("status") or "")
+    if status == "authenticated":
+        print("手动登录导出完成。")
+        if result.get("storage_state_path"):
+            print(f"登录态文件: {result['storage_state_path']}")
+        diagnostics = result.get("diagnostics")
+        if isinstance(diagnostics, dict):
+            if diagnostics.get("bootstrap_state_path"):
+                print(f"分析文件: {diagnostics['bootstrap_state_path']}")
+            if diagnostics.get("browser_profile_dir"):
+                print(f"浏览器目录: {diagnostics['browser_profile_dir']}")
+    else:
+        print("未检测到可复用登录态。")
+        if result.get("page_screenshot_path"):
+            print(f"页面截图: {result['page_screenshot_path']}")
+        diagnostics = result.get("diagnostics")
+        if isinstance(diagnostics, dict) and diagnostics.get("page_html_path"):
+            print(f"页面 HTML: {diagnostics['page_html_path']}")
+    print(str(result.get("summary") or status))
 
 
 def _emit_keepalive_progress(stage: str, payload: dict[str, object]) -> None:
@@ -655,6 +688,17 @@ def main(argv: list[str] | None = None) -> int:
         payload = _json_payload(result)
         _print_bpic_manual_profile_result(payload)
         return 0 if payload.get("status") == "opened" else 1
+
+    if args.command == "bpic-manual-login-export":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = BpicMotorAdapter.from_settings(context.settings)
+        print("已打开可手动登录的 BPIC 浏览器。", flush=True)
+        print("你完成登录后，回到终端按一次回车，我会立即导出并分析登录态。", flush=True)
+        result = adapter.manual_login_export(target=str(args.target))
+        payload = _json_payload(result)
+        _print_bpic_manual_login_export_result(payload)
+        return 0 if payload.get("status") == "authenticated" else 1
 
     if args.command == "bpic-session-keepalive":
         context = build_app_context(env_file=env_file)

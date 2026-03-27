@@ -569,6 +569,94 @@ class BpicMotorAdapter:
             "target_url": target_url,
         }
 
+    def manual_login_export(self, *, target: str = "home") -> dict[str, Any]:
+        missing = self.configuration_requirements()
+        if missing:
+            return {
+                "status": "not_configured",
+                "summary": "BPIC manual login export requires browser paths and base URL first.",
+                "missing_requirements": missing,
+            }
+
+        if self.diagnostics_dir is None:
+            return {
+                "status": "not_configured",
+                "summary": "BPIC manual login export requires diagnostics output directory.",
+                "missing_requirements": ["bpic_diagnostics_dir"],
+            }
+
+        assert self.browser_profile_dir is not None
+        assert self.storage_state_path is not None
+        assert self.diagnostics_dir is not None
+        assert self.base_url is not None
+
+        self.browser_profile_dir.mkdir(parents=True, exist_ok=True)
+        self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.diagnostics_dir.mkdir(parents=True, exist_ok=True)
+
+        target_url = self.base_url if target == "home" else _proposalnew_url(self.base_url)
+        page_screenshot_path = self.diagnostics_dir / "manual-login-page.png"
+        page_html_path = self.diagnostics_dir / "manual-login-page.html"
+        bootstrap_state_path = self.diagnostics_dir / "login-bootstrap-state.json"
+
+        with sync_playwright() as playwright:
+            context = playwright.firefox.launch_persistent_context(
+                user_data_dir=str(self.browser_profile_dir),
+                headless=False,
+                viewport={"width": 1600, "height": 1400},
+            )
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(target_url, wait_until="domcontentloaded", timeout=120000)
+                page.bring_to_front()
+                input("完成登录后请回到终端按回车，程序会开始导出登录态。")
+                page.screenshot(path=str(page_screenshot_path), full_page=True)
+                page_html_path.write_text(page.content(), encoding="utf-8")
+
+                probe = self._probe_workbench(context)
+                if probe["proposal_page_state"] != "workbench_ready":
+                    return {
+                        "status": "not_authenticated",
+                        "summary": "Manual BPIC login export did not detect an authenticated workbench session.",
+                        "page_screenshot_path": str(page_screenshot_path),
+                        "diagnostics": {
+                            "browser_profile_dir": str(self.browser_profile_dir),
+                            "page_html_path": str(page_html_path),
+                            **probe,
+                        },
+                    }
+
+                storage_state = context.storage_state(path=str(self.storage_state_path))
+                replay_check = self._probe_storage_state_replay(playwright)
+                self._write_storage_state_summary(
+                    storage_state=storage_state,
+                    output_path=bootstrap_state_path,
+                    extra_diagnostics={
+                        "manual_target_url": target_url,
+                        "manual_page_url": page.url,
+                        "manual_page_title": page.title(),
+                        "manual_page_screenshot_path": str(page_screenshot_path),
+                        "manual_page_html_path": str(page_html_path),
+                        "storage_state_replay": replay_check,
+                        **probe,
+                    },
+                )
+                return {
+                    "status": "authenticated",
+                    "summary": "Manual BPIC login export completed.",
+                    "storage_state_path": str(self.storage_state_path),
+                    "page_screenshot_path": str(page_screenshot_path),
+                    "diagnostics": {
+                        "browser_profile_dir": str(self.browser_profile_dir),
+                        "bootstrap_state_path": str(bootstrap_state_path),
+                        "storage_state_replay": replay_check,
+                        "page_html_path": str(page_html_path),
+                        **probe,
+                    },
+                }
+            finally:
+                context.close()
+
     def run_session_keepalive(
         self,
         *,
