@@ -542,6 +542,136 @@ class BpicMotorAdapter:
             "target_url": target_url,
         }
 
+    def run_session_keepalive(
+        self,
+        *,
+        interval_seconds: int = 240,
+        max_cycles: int | None = None,
+        target: str = "proposalnew",
+        progress_callback: Callable[[str, dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        def report(stage: str, **payload: Any) -> None:
+            if progress_callback is not None:
+                progress_callback(stage, payload)
+
+        missing = self.configuration_requirements()
+        if missing:
+            return {
+                "status": "not_configured",
+                "summary": "BPIC keepalive requires browser paths and base URL first.",
+                "missing_requirements": missing,
+            }
+
+        if self.diagnostics_dir is None:
+            return {
+                "status": "not_configured",
+                "summary": "BPIC keepalive requires diagnostics output directory.",
+                "missing_requirements": ["bpic_diagnostics_dir"],
+            }
+
+        assert self.browser_profile_dir is not None
+        assert self.storage_state_path is not None
+        assert self.base_url is not None
+
+        if not self.browser_profile_dir.exists():
+            return {
+                "status": "missing_profile",
+                "summary": "BPIC browser profile does not exist yet. Run bpic-login-bootstrap first.",
+                "browser_profile_dir": str(self.browser_profile_dir),
+            }
+
+        self.diagnostics_dir.mkdir(parents=True, exist_ok=True)
+        self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+
+        heartbeat_path = self.diagnostics_dir / "session-keepalive-state.json"
+        target_url = self.base_url if target == "home" else _proposalnew_url(self.base_url)
+        resolved_interval_seconds = max(int(interval_seconds), 30)
+        resolved_max_cycles = max_cycles if max_cycles and max_cycles > 0 else None
+
+        report(
+            "keepalive_start",
+            browser_profile_dir=str(self.browser_profile_dir),
+            storage_state_path=str(self.storage_state_path),
+            heartbeat_path=str(heartbeat_path),
+            interval_seconds=resolved_interval_seconds,
+            target_url=target_url,
+            max_cycles=resolved_max_cycles,
+        )
+
+        cycle_count = 0
+        with sync_playwright() as playwright:
+            context = playwright.firefox.launch_persistent_context(
+                user_data_dir=str(self.browser_profile_dir),
+                headless=True,
+                viewport={"width": 1600, "height": 1400},
+            )
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(target_url, wait_until="domcontentloaded", timeout=120000)
+
+                while True:
+                    cycle_count += 1
+                    probe = self._probe_workbench(context)
+                    if probe["proposal_page_state"] != "workbench_ready":
+                        self._write_keepalive_state(
+                            output_path=heartbeat_path,
+                            payload={
+                                "status": "session_lost",
+                                "cycle_count": cycle_count,
+                                "interval_seconds": resolved_interval_seconds,
+                                "target_url": target_url,
+                                "storage_state_path": str(self.storage_state_path),
+                                "last_probe": probe,
+                            },
+                        )
+                        report(
+                            "session_lost",
+                            cycle_count=cycle_count,
+                            proposal_page_state=probe["proposal_page_state"],
+                            heartbeat_path=str(heartbeat_path),
+                        )
+                        return {
+                            "status": "session_lost",
+                            "summary": "BPIC keepalive detected an unauthenticated or degraded session.",
+                            "cycle_count": cycle_count,
+                            "heartbeat_path": str(heartbeat_path),
+                            "storage_state_path": str(self.storage_state_path),
+                            "last_probe": probe,
+                        }
+
+                    context.storage_state(path=str(self.storage_state_path))
+                    self._write_keepalive_state(
+                        output_path=heartbeat_path,
+                        payload={
+                            "status": "heartbeat_ok",
+                            "cycle_count": cycle_count,
+                            "interval_seconds": resolved_interval_seconds,
+                            "target_url": target_url,
+                            "storage_state_path": str(self.storage_state_path),
+                            "last_probe": probe,
+                        },
+                    )
+                    report(
+                        "heartbeat_ok",
+                        cycle_count=cycle_count,
+                        proposal_page_state=probe["proposal_page_state"],
+                        heartbeat_path=str(heartbeat_path),
+                    )
+
+                    if resolved_max_cycles is not None and cycle_count >= resolved_max_cycles:
+                        return {
+                            "status": "completed",
+                            "summary": "BPIC session keepalive completed.",
+                            "cycle_count": cycle_count,
+                            "heartbeat_path": str(heartbeat_path),
+                            "storage_state_path": str(self.storage_state_path),
+                            "last_probe": probe,
+                        }
+
+                    time.sleep(resolved_interval_seconds)
+            finally:
+                context.close()
+
     def prepare_case(self, case: IssuanceCase) -> PreparationResult:
         missing_case_fields = [
             field_name for field_name in BPIC_REQUIRED_CASE_FIELDS if field_name not in case.received_materials_json
@@ -724,3 +854,16 @@ class BpicMotorAdapter:
             "diagnostics": extra_diagnostics,
         }
         output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _write_keepalive_state(self, *, output_path: Path, payload: dict[str, Any]) -> None:
+        output_path.write_text(
+            json.dumps(
+                {
+                    "generated_at": datetime.now(tz=HK_TZ).isoformat(),
+                    **payload,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )

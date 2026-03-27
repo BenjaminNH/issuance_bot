@@ -119,6 +119,21 @@ def test_bpic_motor_adapter_bootstrap_requires_credentials(tmp_path: Path) -> No
     assert result.diagnostics["missing_requirements"] == ["bpic_username", "bpic_password"]
 
 
+def test_bpic_motor_keepalive_requires_existing_profile(tmp_path: Path) -> None:
+    adapter = BpicMotorAdapter(
+        browser_profile_dir=tmp_path / "browser-profile",
+        storage_state_path=tmp_path / "state.json",
+        diagnostics_dir=tmp_path / "diagnostics",
+        base_url="https://biz.bpic.com.cn/motor/pspcc/app/#/",
+        bootstrap_url="http://eservice.ciitc.com.cn/ePolicy/download",
+    )
+
+    result = adapter.run_session_keepalive(max_cycles=1)
+
+    assert result["status"] == "missing_profile"
+    assert "Run bpic-login-bootstrap first." in str(result["summary"])
+
+
 def test_bpic_motor_page_classifier_prefers_login_prompt_over_workbench() -> None:
     state = _classify_page_state(
         title="极速出单系统",

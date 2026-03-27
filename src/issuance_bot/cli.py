@@ -230,6 +230,29 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Which BPIC page to open with the saved profile.",
     )
 
+    bpic_keepalive_parser = subparsers.add_parser(
+        "bpic-session-keepalive",
+        help="Keep the saved BPIC browser profile warm by periodically checking proposalnew and refreshing storage state.",
+    )
+    bpic_keepalive_parser.add_argument(
+        "--interval-seconds",
+        type=int,
+        default=240,
+        help="Seconds between BPIC keepalive heartbeats. Values below 30 are rounded up.",
+    )
+    bpic_keepalive_parser.add_argument(
+        "--max-cycles",
+        type=int,
+        default=0,
+        help="Optional number of keepalive cycles to run. Use 0 to keep running until interrupted or session loss.",
+    )
+    bpic_keepalive_parser.add_argument(
+        "--target",
+        choices=("home", "proposalnew"),
+        default="proposalnew",
+        help="Which BPIC page to keep warm while probing session health.",
+    )
+
     return parser
 
 
@@ -340,6 +363,50 @@ def _print_bpic_manual_profile_result(result: dict[str, object]) -> None:
     if result.get("target_url"):
         print(f"目标页面: {result['target_url']}")
     print(str(result.get("summary") or "关闭浏览器窗口后命令结束。"))
+
+
+def _emit_keepalive_progress(stage: str, payload: dict[str, object]) -> None:
+    lines: list[str]
+    if stage == "keepalive_start":
+        lines = [
+            "BPIC 保活已启动。",
+            f"浏览器目录: {payload.get('browser_profile_dir')}",
+            f"登录态文件: {payload.get('storage_state_path')}",
+            f"心跳文件: {payload.get('heartbeat_path')}",
+            f"心跳间隔: {payload.get('interval_seconds')} 秒",
+            f"目标页面: {payload.get('target_url')}",
+        ]
+    elif stage == "heartbeat_ok":
+        lines = [
+            f"保活心跳正常，第 {payload.get('cycle_count')} 次检查仍可进入 {payload.get('proposal_page_state')}。",
+            f"心跳文件: {payload.get('heartbeat_path')}",
+        ]
+    elif stage == "session_lost":
+        lines = [
+            f"保活检测到登录状态异常，第 {payload.get('cycle_count')} 次检查结果为 {payload.get('proposal_page_state')}。",
+            f"心跳文件: {payload.get('heartbeat_path')}",
+        ]
+    else:
+        lines = [f"[{stage}] {json.dumps(payload, ensure_ascii=False)}"]
+
+    for line in lines:
+        if line and not line.endswith(": None"):
+            print(line, flush=True)
+
+
+def _print_bpic_keepalive_result(result: dict[str, object]) -> None:
+    status = str(result.get("status") or "")
+    if status == "completed":
+        print("BPIC 保活已结束。")
+    elif status == "session_lost":
+        print("BPIC 保活发现登录已失效。")
+    else:
+        print("BPIC 保活未正常完成。")
+    if result.get("heartbeat_path"):
+        print(f"心跳文件: {result['heartbeat_path']}")
+    if result.get("storage_state_path"):
+        print(f"登录态文件: {result['storage_state_path']}")
+    print(str(result.get("summary") or status))
 
 
 def _build_webui_app(*, engine: object, refresh_seconds: int, stale_after_seconds: int) -> object:
@@ -566,6 +633,25 @@ def main(argv: list[str] | None = None) -> int:
         payload = _json_payload(result)
         _print_bpic_manual_profile_result(payload)
         return 0 if payload.get("status") == "opened" else 1
+
+    if args.command == "bpic-session-keepalive":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = BpicMotorAdapter.from_settings(context.settings)
+        print("BPIC 保活已启动。", flush=True)
+        try:
+            result = adapter.run_session_keepalive(
+                interval_seconds=int(args.interval_seconds),
+                max_cycles=int(args.max_cycles) if int(args.max_cycles) > 0 else None,
+                target=str(args.target),
+                progress_callback=_emit_keepalive_progress,
+            )
+        except KeyboardInterrupt:
+            print("\n已手动停止 BPIC 保活。", flush=True)
+            return 130
+        payload = _json_payload(result)
+        _print_bpic_keepalive_result(payload)
+        return 0 if payload.get("status") == "completed" else 1
 
     parser.error(f"Unsupported command: {args.command}")
     return 2
