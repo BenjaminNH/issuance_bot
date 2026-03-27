@@ -42,6 +42,20 @@ def _page_text_sample(page: Page, *, limit: int = 4000) -> str:
     return cleaned[:limit]
 
 
+def _login_page_state(page: Page) -> str:
+    try:
+        if page.locator("#loginQRCode").count() > 0 and page.locator("#loginQRCode").first.is_visible():
+            return "awaiting_scan"
+    except PlaywrightError:
+        pass
+    try:
+        if page.locator("input[placeholder='账号']").count() > 0:
+            return "login_form"
+    except PlaywrightError:
+        pass
+    return "transitioned"
+
+
 def _classify_page_state(
     *,
     title: str,
@@ -442,6 +456,7 @@ class BpicMotorAdapter:
                 last_reported_page_state = "awaiting_scan"
                 while time.monotonic() < deadline:
                     latest_probe = self._probe_workbench(context)
+                    current_login_page_state = _login_page_state(page)
                     if latest_probe["proposal_page_state"] == "workbench_ready":
                         storage_state = context.storage_state(path=str(self.storage_state_path))
                         replay_check = self._probe_storage_state_replay(playwright)
@@ -477,11 +492,15 @@ class BpicMotorAdapter:
                                 **latest_probe,
                             },
                         )
-                    if latest_probe["proposal_page_state"] != last_reported_page_state:
+                    if (
+                        current_login_page_state != "awaiting_scan"
+                        and latest_probe["proposal_page_state"] != last_reported_page_state
+                    ):
                         report(
                             "scan_observation",
                             proposal_page_state=latest_probe["proposal_page_state"],
                             proposal_final_url=latest_probe.get("proposal_final_url"),
+                            login_page_state=current_login_page_state,
                         )
                         last_reported_page_state = str(latest_probe["proposal_page_state"])
                     page.wait_for_timeout(max(poll_interval_seconds, 1) * 1000)

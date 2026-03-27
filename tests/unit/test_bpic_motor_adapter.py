@@ -7,6 +7,7 @@ from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     _analyze_storage_state_dependencies,
     _build_qr_share_image,
     _classify_page_state,
+    _login_page_state,
     _share_expiry_label,
 )
 from issuance_bot.domain.enums import CaseStatus
@@ -200,3 +201,57 @@ def test_bpic_motor_builds_qr_share_image(tmp_path: Path) -> None:
     assert share_path.exists()
     assert rendered.width >= 160
     assert rendered.height > 160
+
+
+def test_bpic_login_page_state_prefers_visible_qr() -> None:
+    class _Locator:
+        def __init__(self, *, count: int, visible: bool = False) -> None:
+            self._count = count
+            self._visible = visible
+
+        def count(self) -> int:
+            return self._count
+
+        @property
+        def first(self) -> "_Locator":
+            return self
+
+        def is_visible(self) -> bool:
+            return self._visible
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            if selector == "#loginQRCode":
+                return _Locator(count=1, visible=True)
+            if selector == "input[placeholder='账号']":
+                return _Locator(count=1)
+            raise AssertionError(selector)
+
+    assert _login_page_state(_Page()) == "awaiting_scan"
+
+
+def test_bpic_login_page_state_detects_login_form_when_qr_hidden() -> None:
+    class _Locator:
+        def __init__(self, *, count: int, visible: bool = False) -> None:
+            self._count = count
+            self._visible = visible
+
+        def count(self) -> int:
+            return self._count
+
+        @property
+        def first(self) -> "_Locator":
+            return self
+
+        def is_visible(self) -> bool:
+            return self._visible
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            if selector == "#loginQRCode":
+                return _Locator(count=1, visible=False)
+            if selector == "input[placeholder='账号']":
+                return _Locator(count=1)
+            raise AssertionError(selector)
+
+    assert _login_page_state(_Page()) == "login_form"
