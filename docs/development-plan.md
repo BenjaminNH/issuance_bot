@@ -363,6 +363,61 @@
 - `issuance-bot bpic-manual-login-export --target home`
 - `issuance-bot bpic-session-keepalive --interval-seconds 240`
 
+### 5.12 BPIC 摩托车录单探索与草稿联动
+
+已完成：
+
+- `proposalnew` 页面字段大全导出能力，已支持至少两个场景：
+  - `default`
+  - `motorcycle_personal_agent`
+- 字段大全输出内容已覆盖：
+  - 控件标签
+  - `id / name / ng-model`
+  - 当前值
+  - 必填、只读、禁用状态
+  - 下拉可选项
+- 已补充摩托车证件预填探针，可复用现有登录态直接验证 OCR 预填行为
+- 已在真实页面确认上传顺序约束：
+  - 推荐顺序是“先身份证人像，再行驶证”
+  - 若先上传行驶证，再上传身份证人像，手机号、邮编、邮箱等字段可能被后续上传清空
+- 已补充摩托车录单草稿入口，可使用测试资料进入真实页面并停在“计算保费 / 提交核保”之前
+- 已打通 BPIC 业务联动，不再只是输入显示文本，当前真实页面已能正确写入：
+  - `comCode`
+  - `cityCode`
+  - `countyCode`
+  - `agentCode`
+  - `agreementNo`
+  - `handlerCode`
+  - `handlerPhone`
+- 已确认摩托车草稿链路中的关键页面约束：
+  - 顶部默认勾选“交强 + 商业”，当前草稿会在证件上传完成后再取消商业险
+  - 若过早勾选“是否投保非车产品”，页面可能提示“投保非车险电子邮箱不能为空”
+  - 因此非车产品步骤应晚于客户邮箱回填
+
+当前命令入口：
+
+- `issuance-bot bpic-export-field-catalog`
+- `issuance-bot bpic-probe-motorcycle-prefill --data-dir var/test-file --upload-order id_then_vehicle`
+- `issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file`
+
+主要产物：
+
+- `var/diagnostics/bpic_motor/field_catalog/`
+- `var/diagnostics/bpic_motor/motorcycle_prefill_probe/`
+- `var/diagnostics/bpic_motor/motorcycle_draft/`
+
+当前阶段结论：
+
+- 项目已经从“BPIC 登录恢复”进入“摩托车正式录单前最后一段验证”
+- 目前草稿录单已经能稳定带出车辆、客户、税务和业务链路字段
+- 下一步不再是摸索字段，而是继续补足剩余必填 / 险种条件，推进到“计算保费”和“提交核保”
+
+当前额外约束：
+
+- 若要实际分析或操作 BPIC 页面，不要与 `bpic-session-keepalive` 并行运行，避免同一 profile / 登录态冲突
+- 用户手工打开 BPIC 浏览器时，也不要让自动化并行抢占同一 profile
+- 若登录态已失效，应优先重新登录，再继续做真实页面验证
+
 ## 6. 当前尚未完成部分
 
 1. `IntentRun` 从最小规则版升级到更完整的“候选窗口 + LLM”版
@@ -383,8 +438,8 @@
 
 建议按以下顺序继续：
 
-1. 把 BPIC 登录过期判定与 `bpic-login-bootstrap` 自动触发正式接进 underwriting worker
-2. 开始 BPIC 正式录单、试算、提交流程
+1. 在恢复有效登录态后，继续 BPIC 摩托车草稿向“计算保费 / 提交核保”推进
+2. 把 BPIC 登录过期判定与 `bpic-login-bootstrap` 自动触发正式接进 underwriting worker
 3. 补 Gmail 到 Case 的正式匹配规则
 4. 再补保单附件处理、解压和回传
 5. 在现有 Web UI 基础上继续补 Case 列表、健康页、任务页和台账页
@@ -440,6 +495,12 @@
   - `issuance-bot bpic-session-keepalive --interval-seconds 240`
 - 若只想试跑有限次数的保活心跳：
   - `issuance-bot bpic-session-keepalive --interval-seconds 240 --max-cycles 3`
+- 若想导出 BPIC `投保录入(新)` 页面的字段大全，记录多个场景下的标签、`ng-model`、默认值与下拉选项：
+  - `issuance-bot bpic-export-field-catalog`
+- 若想验证摩托车证件上传后的 OCR 预填行为，并比较不同上传顺序：
+  - `issuance-bot bpic-probe-motorcycle-prefill --data-dir var/test-file --upload-order id_then_vehicle`
+- 若想直接跑一遍摩托车录单草稿，停在“计算保费 / 提交核保”前：
+  - `issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file`
 
 主要产物：
 
@@ -453,6 +514,9 @@
 - `var/diagnostics/bpic_motor/manual-login-page.png`
 - `var/diagnostics/bpic_motor/manual-login-page.html`
 - `var/diagnostics/bpic_motor/session-keepalive-state.json`
+- `var/diagnostics/bpic_motor/field_catalog/`
+- `var/diagnostics/bpic_motor/motorcycle_prefill_probe/`
+- `var/diagnostics/bpic_motor/motorcycle_draft/`
 
 ## 9. 当前关键约束
 

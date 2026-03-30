@@ -64,4 +64,11 @@ V1 的推荐落地路线是：
 - `bpic-open-manual-profile` 已可直接复用保存好的 BPIC Firefox profile 打开可见浏览器，便于人工梳理出单流程
 - `bpic-manual-login-export` 已可打开可见浏览器供人工完成登录，并在回车确认后立即导出和分析登录态
 - `bpic-session-keepalive` 已可定时探测登录是否仍然有效，并在每次心跳后刷新 `storage_state`
-- 下一阶段重点不再是底座迁移，而是把 BPIC 登录恢复、正式录单流程、邮件正式匹配与保单回传接进主执行链
+- `bpic-export-field-catalog` 已可按场景导出 `proposalnew` 页面字段大全，包含标签、`ng-model`、默认值与下拉选项
+- `bpic-probe-motorcycle-prefill` 已验证摩托车证件预填顺序，当前推荐顺序是“先身份证人像，再行驶证”，否则手机号、邮编、邮箱可能被后续上传清空
+- `bpic-run-motorcycle-draft` 已能进入真实 BPIC 页面并完成摩托车草稿录入，已打通：
+  - 机构 -> 保单归属地
+  - 代理人 -> 代理协议号
+  - 业务员 -> 业务员手机号
+  - 证件上传后的车辆 / 客户 / 交强税务字段补全
+- 下一阶段重点不再是底座迁移，而是把 BPIC 录单草稿继续推进到“计算保费 / 提交核保”，再把邮件正式匹配与保单回传接进主执行链
