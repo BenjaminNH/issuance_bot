@@ -50,5 +50,6 @@ def test_cli_bpic_manual_login_export_runs(monkeypatch, capsys, tmp_path: Path) 
     assert context.initialized is True
     assert captured["target"] == "home"
     assert "已打开可手动登录的 BPIC 浏览器。" in captured_io.out
+    assert "输入 dump" in captured_io.out
     assert "手动登录导出完成。" in captured_io.out
     assert str(tmp_path / "state.json") in captured_io.out

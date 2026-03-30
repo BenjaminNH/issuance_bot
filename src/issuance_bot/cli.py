@@ -264,6 +264,99 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Which BPIC page to keep warm while probing session health.",
     )
 
+    bpic_field_catalog_parser = subparsers.add_parser(
+        "bpic-export-field-catalog",
+        help="Export a reusable BPIC proposal page field catalog JSON for one or more predefined scenarios.",
+    )
+    bpic_field_catalog_parser.add_argument(
+        "--scenario",
+        dest="scenarios",
+        action="append",
+        choices=("default", "motorcycle_personal_agent"),
+        help="Optional scenario name to export. Repeat the flag to export multiple scenarios. Defaults to all built-in scenarios.",
+    )
+    bpic_field_catalog_parser.add_argument(
+        "--visible",
+        action="store_true",
+        help="Open a visible browser while exporting instead of using headless mode.",
+    )
+    bpic_field_catalog_parser.add_argument(
+        "--output",
+        default=None,
+        help="Optional JSON output path. Defaults to var/diagnostics/bpic_motor/field_catalog/.",
+    )
+
+    bpic_prefill_probe_parser = subparsers.add_parser(
+        "bpic-probe-motorcycle-prefill",
+        help="Upload local motorcycle sample materials into BPIC proposalnew and capture the OCR prefill results plus warnings.",
+    )
+    bpic_prefill_probe_parser.add_argument(
+        "--data-dir",
+        default="var/test-file",
+        help="Directory containing the sample files 行驶证.jpg and 身份证人像.jpg.",
+    )
+    bpic_prefill_probe_parser.add_argument(
+        "--visible",
+        action="store_true",
+        help="Open a visible browser while probing instead of using headless mode.",
+    )
+    bpic_prefill_probe_parser.add_argument(
+        "--upload-order",
+        choices=("vehicle_then_id", "id_then_vehicle"),
+        default="vehicle_then_id",
+        help="Which document to upload first during the probe.",
+    )
+
+    bpic_motorcycle_draft_parser = subparsers.add_parser(
+        "bpic-run-motorcycle-draft",
+        help="Run the BPIC motorcycle draft entry flow with local sample materials and stop before premium calculation or submission.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--data-dir",
+        default="var/test-file",
+        help="Directory containing the sample files 行驶证.jpg and 身份证人像.jpg.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--visible",
+        action="store_true",
+        help="Open a visible browser while running the draft instead of using headless mode.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--department",
+        default="43100008--湖南郴州中心支公司常规业务一部",
+        help="Department to select in the BPIC basic information section.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--agent",
+        default="M430203000391--陈永辉",
+        help="Agent or broker to select for the draft.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--handler",
+        default="143049749--陈一男",
+        help="Sales handler to select for the draft.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--policy-email",
+        default=None,
+        help="Policy delivery email. Defaults to the configured Gmail mailbox address when available.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--postal-code",
+        default="423000",
+        help="Postal code to write back after OCR prefill.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--mobile",
+        default=None,
+        help="Optional mobile number override. When omitted the automation reuses the OCR-prefilled value.",
+    )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--include-accident",
+        action="store_true",
+        help="Also tick the non-car accident insurance checkbox after the mandatory vehicle and customer fields are ready.",
+    )
+
     return parser
 
 
@@ -462,6 +555,76 @@ def _print_bpic_keepalive_result(result: dict[str, object]) -> None:
     if result.get("storage_state_path"):
         print(f"登录态文件: {result['storage_state_path']}")
     print(str(result.get("summary") or status))
+
+
+def _print_bpic_field_catalog_result(result: dict[str, object]) -> None:
+    status = str(result.get("status") or "")
+    if status == "completed":
+        print("BPIC 字段大全已导出。")
+        if result.get("output_path"):
+            print(f"输出文件: {result['output_path']}")
+        scenarios = result.get("scenarios")
+        if isinstance(scenarios, list):
+            print(f"场景数量: {len(scenarios)}")
+            for item in scenarios:
+                if not isinstance(item, dict):
+                    continue
+                scenario = str(item.get("scenario") or "")
+                fields = item.get("fields")
+                field_count = len(fields) if isinstance(fields, list) else 0
+                print(f"- {scenario}: {field_count} 个字段")
+    else:
+        print(str(result.get("summary") or status))
+
+
+def _print_bpic_prefill_probe_result(result: dict[str, object]) -> None:
+    status = str(result.get("status") or "")
+    if status == "completed":
+        print("BPIC 摩托车资料预填探针已完成。")
+        if result.get("result_path"):
+            print(f"结果文件: {result['result_path']}")
+        dialogs = result.get("dialogs")
+        if isinstance(dialogs, list) and dialogs:
+            print(f"站点弹窗: {len(dialogs)} 条")
+        stages = result.get("stages")
+        if isinstance(stages, list):
+            for stage in stages:
+                if not isinstance(stage, dict):
+                    continue
+                stage_name = str(stage.get("stage") or "")
+                warnings = stage.get("warnings")
+                warning_count = len(warnings) if isinstance(warnings, list) else 0
+                print(f"- {stage_name}: {warning_count} 条警告")
+    else:
+        print(str(result.get("summary") or status))
+
+
+def _print_bpic_motorcycle_draft_result(result: dict[str, object]) -> None:
+    status = str(result.get("status") or "")
+    if status == "completed":
+        print("BPIC 摩托车录单草稿已完成。")
+        if result.get("result_path"):
+            print(f"结果文件: {result['result_path']}")
+        resolved_inputs = result.get("resolved_inputs")
+        if isinstance(resolved_inputs, dict):
+            if resolved_inputs.get("policy_email"):
+                print(f"保单邮箱: {resolved_inputs['policy_email']}")
+            if resolved_inputs.get("mobile"):
+                print(f"手机号: {resolved_inputs['mobile']}")
+        stages = result.get("stages")
+        if isinstance(stages, list):
+            print(f"阶段数量: {len(stages)}")
+            if stages:
+                last_stage = stages[-1]
+                if isinstance(last_stage, dict):
+                    key_fields = last_stage.get("key_fields")
+                    if isinstance(key_fields, dict):
+                        print(f"最终车牌: {key_fields.get('plate_no') or '-'}")
+                        print(f"最终车型: {key_fields.get('vehicle_model') or '-'}")
+                        print(f"最终代理人: {key_fields.get('agent_name') or '-'}")
+                        print(f"最终业务员: {key_fields.get('handler_name') or '-'}")
+    else:
+        print(str(result.get("summary") or status))
 
 
 def _build_webui_app(*, engine: object, refresh_seconds: int, stale_after_seconds: int) -> object:
@@ -695,6 +858,7 @@ def main(argv: list[str] | None = None) -> int:
         adapter = BpicMotorAdapter.from_settings(context.settings)
         print("已打开可手动登录的 BPIC 浏览器。", flush=True)
         print("你完成登录后，回到终端按一次回车，我会立即导出并分析登录态。", flush=True)
+        print("如果中途弹出异常确认框或异地登录提示，先在终端输入 dump，我会保存当前截图和 HTML 供后续分析。", flush=True)
         result = adapter.manual_login_export(target=str(args.target))
         payload = _json_payload(result)
         _print_bpic_manual_login_export_result(payload)
@@ -717,6 +881,54 @@ def main(argv: list[str] | None = None) -> int:
             return 130
         payload = _json_payload(result)
         _print_bpic_keepalive_result(payload)
+        return 0 if payload.get("status") == "completed" else 1
+
+    if args.command == "bpic-export-field-catalog":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = BpicMotorAdapter.from_settings(context.settings)
+        print("正在导出 BPIC 页面字段大全。", flush=True)
+        result = adapter.export_field_catalog(
+            scenarios=list(args.scenarios) if args.scenarios else None,
+            headless=not bool(args.visible),
+            output_path=Path(args.output).resolve() if args.output else None,
+        )
+        payload = _json_payload(result)
+        _print_bpic_field_catalog_result(payload)
+        return 0 if payload.get("status") == "completed" else 1
+
+    if args.command == "bpic-probe-motorcycle-prefill":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = BpicMotorAdapter.from_settings(context.settings)
+        print("正在探测 BPIC 摩托车资料预填行为。", flush=True)
+        result = adapter.probe_motorcycle_prefill(
+            data_dir=Path(args.data_dir).resolve(),
+            headless=not bool(args.visible),
+            upload_order=str(args.upload_order),
+        )
+        payload = _json_payload(result)
+        _print_bpic_prefill_probe_result(payload)
+        return 0 if payload.get("status") == "completed" else 1
+
+    if args.command == "bpic-run-motorcycle-draft":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = BpicMotorAdapter.from_settings(context.settings)
+        print("正在执行 BPIC 摩托车录单草稿。", flush=True)
+        result = adapter.run_motorcycle_draft(
+            data_dir=Path(args.data_dir).resolve(),
+            headless=not bool(args.visible),
+            department_name=str(args.department),
+            agent_name=str(args.agent),
+            handler_name=str(args.handler),
+            policy_email=str(args.policy_email or getattr(context.settings, "gmail_mailbox_address", "") or "").strip() or None,
+            postal_code=str(args.postal_code),
+            mobile=str(args.mobile).strip() if args.mobile else None,
+            include_accident=bool(args.include_accident),
+        )
+        payload = _json_payload(result)
+        _print_bpic_motorcycle_draft_result(payload)
         return 0 if payload.get("status") == "completed" else 1
 
     parser.error(f"Unsupported command: {args.command}")
