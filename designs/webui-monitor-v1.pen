@@ -1,0 +1,1195 @@
+{
+  "version": "2.8",
+  "children": [
+    {
+      "type": "frame",
+      "id": "screen",
+      "x": 0,
+      "y": 0,
+      "name": "出单监控台",
+      "theme": {
+        "Mode": "Dark"
+      },
+      "width": 1520,
+      "height": 1240,
+      "fill": "$--monitor-bg-alt",
+      "stroke": {
+        "align": "inside",
+        "thickness": 1,
+        "fill": "$--monitor-border"
+      },
+      "children": [
+        {
+          "type": "frame",
+          "id": "sidebar",
+          "name": "侧边栏",
+          "width": 280,
+          "height": "fill_container",
+          "fill": "$--sidebar",
+          "stroke": {
+            "align": "outside",
+            "thickness": {
+              "right": 1
+            },
+            "fill": "$--sidebar-border"
+          },
+          "layout": "vertical",
+          "gap": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "sidebar_header",
+              "width": "fill_container",
+              "height": 88,
+              "layout": "vertical",
+              "padding": [
+                24,
+                32
+              ],
+              "justifyContent": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "brand",
+                  "fill": "$--primary",
+                  "content": "ISSUANCE",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 18,
+                  "fontWeight": "700"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "sidebar_content",
+              "width": "fill_container",
+              "height": "fill_container",
+              "layout": "vertical",
+              "padding": [
+                0,
+                16
+              ],
+              "children": [
+                {
+                  "type": "text",
+                  "id": "sidebar_label",
+                  "fill": "$--monitor-text-soft",
+                  "content": "运行视图",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 12,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "nav_overview",
+                  "width": "fill_container",
+                  "fill": "$--sidebar-accent",
+                  "cornerRadius": 100,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "nav_overview_text",
+                      "fill": "$--sidebar-accent-foreground",
+                      "content": "总览",
+                      "fontFamily": "Geist",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "nav_cases",
+                  "width": "fill_container",
+                  "cornerRadius": 100,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "nav_cases_text",
+                      "fill": "$--sidebar-foreground",
+                      "content": "案件队列",
+                      "fontFamily": "Geist",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "nav_signals",
+                  "width": "fill_container",
+                  "cornerRadius": 100,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "nav_signals_text",
+                      "fill": "$--sidebar-foreground",
+                      "content": "告警信号",
+                      "fontFamily": "Geist",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "nav_artifacts",
+                  "width": "fill_container",
+                  "cornerRadius": 100,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "nav_artifacts_text",
+                      "fill": "$--sidebar-foreground",
+                      "content": "资料归档",
+                      "fontFamily": "Geist",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "sidebar_footer",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 4,
+              "padding": [
+                24,
+                32
+              ],
+              "children": [
+                {
+                  "type": "text",
+                  "id": "footer_title",
+                  "fill": "$--sidebar-accent-foreground",
+                  "content": "本地代理",
+                  "fontFamily": "Geist",
+                  "fontSize": 16,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "footer_text",
+                  "fill": "$--sidebar-foreground",
+                  "content": "监控控制台",
+                  "fontFamily": "Geist",
+                  "fontSize": 16,
+                  "fontWeight": "normal"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "main",
+          "width": "fill_container",
+          "height": "fill_container",
+          "fill": "$--monitor-bg-alt",
+          "layout": "vertical",
+          "gap": 24,
+          "padding": [
+            28,
+            32,
+            32,
+            32
+          ],
+          "children": [
+            {
+              "type": "frame",
+              "id": "header",
+              "width": "fill_container",
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "title_stack",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "page_title",
+                      "fill": "$--white",
+                      "content": "出单监控台",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 34,
+                      "fontWeight": "700"
+                    },
+                    {
+                      "type": "text",
+                      "id": "page_subtitle",
+                      "fill": "$--monitor-text-soft",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "单页查看案件进度、OCR 吞吐、消息入库与邮件匹配。保持只读，便于后续拆分到云端 Web UI。",
+                      "lineHeight": 1.55,
+                      "fontFamily": "Geist",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "header_actions",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "live_badge",
+                      "fill": "$--monitor-accent-soft",
+                      "cornerRadius": 999,
+                      "gap": 8,
+                      "padding": [
+                        10,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "ellipse",
+                          "id": "live_dot",
+                          "fill": "$--monitor-accent",
+                          "width": 10,
+                          "height": 10
+                        },
+                        {
+                          "type": "text",
+                          "id": "live_text",
+                          "fill": "$--white",
+                          "content": "在线 / 5 秒刷新",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 11,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "metrics",
+              "width": "fill_container",
+              "gap": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "metric1",
+                  "width": "fill_container",
+                  "fill": "$--monitor-panel",
+                  "cornerRadius": 22,
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 18,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "metric1_label",
+                      "fill": "$--monitor-text-soft",
+                      "content": "进行中案件",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "metric1_value",
+                      "fill": "$--white",
+                      "content": "18",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 30,
+                      "fontWeight": "700"
+                    },
+                    {
+                      "type": "text",
+                      "id": "metric1_meta",
+                      "fill": "$--monitor-text-soft",
+                      "content": "4 单缺行驶证",
+                      "fontFamily": "Geist",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "metric2",
+                  "width": "fill_container",
+                  "fill": "$--monitor-panel",
+                  "cornerRadius": 22,
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 18,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "metric2_label",
+                      "fill": "$--monitor-text-soft",
+                      "content": "OCR 待处理",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "metric2_value",
+                      "fill": "$--white",
+                      "content": "09",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 30,
+                      "fontWeight": "700"
+                    },
+                    {
+                      "type": "text",
+                      "id": "metric2_meta",
+                      "fill": "$--monitor-text-soft",
+                      "content": "平均耗时 23 秒",
+                      "fontFamily": "Geist",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "metric3",
+                  "width": "fill_container",
+                  "fill": "$--monitor-panel",
+                  "cornerRadius": 22,
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 18,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "metric3_label",
+                      "fill": "$--monitor-text-soft",
+                      "content": "邮件未匹配",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "metric3_value",
+                      "fill": "$--white",
+                      "content": "06",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 30,
+                      "fontWeight": "700"
+                    },
+                    {
+                      "type": "text",
+                      "id": "metric3_meta",
+                      "fill": "$--monitor-text-soft",
+                      "content": "2 封含密码线索",
+                      "fontFamily": "Geist",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "metric4",
+                  "width": "fill_container",
+                  "fill": "$--monitor-panel",
+                  "cornerRadius": 22,
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 18,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "metric4_label",
+                      "fill": "$--monitor-text-soft",
+                      "content": "待人工介入",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "metric4_value",
+                      "fill": "$--white",
+                      "content": "03",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 30,
+                      "fontWeight": "700"
+                    },
+                    {
+                      "type": "text",
+                      "id": "metric4_meta",
+                      "fill": "$--monitor-text-soft",
+                      "content": "LLM 歧义 / 登录过期",
+                      "fontFamily": "Geist",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "content",
+              "width": "fill_container",
+              "gap": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "left_col",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 20,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "trend_panel",
+                      "width": "fill_container",
+                      "fill": "$--monitor-panel",
+                      "cornerRadius": 24,
+                      "layout": "vertical",
+                      "gap": 14,
+                      "padding": 20,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "trend_header",
+                          "width": "fill_container",
+                          "justifyContent": "space_between",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "trend_title_stack",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "gap": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "trend_title",
+                                  "fill": "$--white",
+                                  "content": "链路阻塞与待办",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 18,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "trend_subtitle",
+                                  "fill": "$--monitor-text-soft",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "只显示当前需要关注的节点，不再重复展示统计数量。",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Geist",
+                                  "fontSize": 13,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "trend_range",
+                              "fill": "$--monitor-bg",
+                              "cornerRadius": 999,
+                              "padding": [
+                                8,
+                                10
+                              ],
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "trend_range_text",
+                                  "fill": "$--monitor-text-soft",
+                                  "content": "当前焦点",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "PoBQF",
+                          "name": "blockTable",
+                          "width": "fill_container",
+                          "fill": "#08111F",
+                          "cornerRadius": 18,
+                          "layout": "vertical",
+                          "gap": 8,
+                          "padding": 14,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "KF5VP",
+                              "name": "blockHeader",
+                              "width": "fill_container",
+                              "gap": 12,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "KPAhx",
+                                  "fill": "#93A4BD",
+                                  "content": "环节",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "2k5T2",
+                                  "fill": "#93A4BD",
+                                  "content": "当前对象",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "9wsgf",
+                                  "fill": "#93A4BD",
+                                  "content": "停留",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "OdBe1",
+                                  "fill": "#93A4BD",
+                                  "content": "下一步",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "QZAMG",
+                              "name": "row1",
+                              "width": "fill_container",
+                              "height": 32,
+                              "gap": 12,
+                              "padding": [
+                                10,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "sxjjO",
+                                  "fill": "#F8FAFC",
+                                  "content": "OCR",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "bv8xY",
+                                  "fill": "#F8FAFC",
+                                  "content": "IMG-240326-018",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "upSsk",
+                                  "fill": "#F59E0B",
+                                  "content": "6 分",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "11WUn",
+                                  "fill": "#93A4BD",
+                                  "content": "等待重试或人工核验",
+                                  "fontFamily": "Geist",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Ib71W",
+                              "name": "row2",
+                              "width": "fill_container",
+                              "height": 32,
+                              "gap": 12,
+                              "padding": [
+                                10,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "LMYP7",
+                                  "fill": "#F8FAFC",
+                                  "content": "意图",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "lZnAS",
+                                  "fill": "#F8FAFC",
+                                  "content": "CASE-2026-017",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "lx9QK",
+                                  "fill": "#F59E0B",
+                                  "content": "降级",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "DW7TB",
+                                  "fill": "#93A4BD",
+                                  "content": "转规则判断并提示人工复核",
+                                  "fontFamily": "Geist",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "3AEvh",
+                              "name": "row3",
+                              "width": "fill_container",
+                              "height": 32,
+                              "gap": 12,
+                              "padding": [
+                                10,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "Q1syt",
+                                  "fill": "#F8FAFC",
+                                  "content": "邮件",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "npmqL",
+                                  "fill": "#F8FAFC",
+                                  "content": "MAIL-8821",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "zNUfF",
+                                  "fill": "#22D3EE",
+                                  "content": "11 分",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "CMJgn",
+                                  "fill": "#93A4BD",
+                                  "content": "等待案件关联规则命中",
+                                  "fontFamily": "Geist",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "2Xt3b",
+                              "name": "row4",
+                              "width": "fill_container",
+                              "height": 32,
+                              "gap": 12,
+                              "padding": [
+                                10,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "C1W5t",
+                                  "fill": "#F8FAFC",
+                                  "content": "放行",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "3BApR",
+                                  "fill": "#F8FAFC",
+                                  "content": "CASE-2026-021",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "gkomt",
+                                  "fill": "#EF4444",
+                                  "content": "待补",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12,
+                                  "fontWeight": "700"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "MqQ4g",
+                                  "fill": "#93A4BD",
+                                  "content": "缺少行驶证，等待客户补图",
+                                  "fontFamily": "Geist",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "case_panel",
+                      "width": "fill_container",
+                      "fill": "$--monitor-panel",
+                      "cornerRadius": 24,
+                      "layout": "vertical",
+                      "gap": 16,
+                      "padding": 20,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "case_title",
+                          "fill": "$--white",
+                          "content": "重点案件队列",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 18,
+                          "fontWeight": "700"
+                        },
+                        {
+                          "type": "text",
+                          "id": "case_subtitle",
+                          "fill": "$--monitor-text-soft",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "聚焦准备度、材料缺口和介入信号。页面保持只读，不会抢占微信桌面自动化操作。",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Geist",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "case_filter",
+                          "fill": "$--monitor-text-soft",
+                          "content": "按会话窗口聚合 · 最新动态优先",
+                          "fontFamily": "Geist",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "case_headers",
+                          "fill": "$--monitor-text-soft",
+                          "content": "案件        阶段                 材料                     信号                           更新时间",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 11,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "case_row_1",
+                          "fill": "$--white",
+                          "content": "案件-240326-018   待进入核保           身份证 + 行驶证          OCR 双命中 · 意图 0.94         1m",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "case_row_2",
+                          "fill": "$--white",
+                          "content": "案件-240326-017   待补齐材料           仅身份证                缺少行驶证 / 等待补资料         4m",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "case_row_3",
+                          "fill": "$--white",
+                          "content": "案件-240326-016   等待保单邮件         保单文件待到达          3 个附件待处理                 9m",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "case_row_4",
+                          "fill": "$--white",
+                          "content": "案件-240326-015   需人工复核           OCR 失败 1 次           驾驶证置信度偏低               14m",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "right_col",
+                  "width": 340,
+                  "layout": "vertical",
+                  "gap": 20,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "health_panel",
+                      "width": "fill_container",
+                      "fill": "$--monitor-panel",
+                      "cornerRadius": 24,
+                      "layout": "vertical",
+                      "gap": 16,
+                      "padding": 20,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "health_title",
+                          "fill": "$--white",
+                          "content": "工作器健康度",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 18,
+                          "fontWeight": "700"
+                        },
+                        {
+                          "type": "text",
+                          "id": "health_subtitle",
+                          "fill": "$--monitor-text-soft",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "根据最近一次成功入库时间和队列积压估算。",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Geist",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "health_1",
+                          "fill": "$--monitor-success-strong",
+                          "content": "微信同步        正常 · 9 秒前",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "health_2",
+                          "fill": "$--monitor-success-strong",
+                          "content": "OCR 识别        正常 · 23 秒前",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "health_3",
+                          "fill": "$--monitor-warning-strong",
+                          "content": "意图识别        降级",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "health_4",
+                          "fill": "$--monitor-text-soft",
+                          "content": "邮件同步        空闲 · 2 分钟",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "alerts_panel",
+                      "width": "fill_container",
+                      "fill": "$--monitor-panel-soft",
+                      "cornerRadius": 24,
+                      "layout": "vertical",
+                      "gap": 16,
+                      "padding": 20,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "alerts_title",
+                          "fill": "$--white",
+                          "content": "介入信号",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 18,
+                          "fontWeight": "700"
+                        },
+                        {
+                          "type": "text",
+                          "id": "alerts_subtitle",
+                          "fill": "$--monitor-text-soft",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "聚焦需要人工判断、登录恢复或材料补齐的关键阻塞。",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Geist",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "alert_a",
+                          "fill": "$--white",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "BPIC 登录态可能失效\n2 个待核保案件被登录恢复阻塞\n级别 · 高",
+                          "lineHeight": 1.5,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "alert_b",
+                          "fill": "$--white",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "OCR 低置信度聚集\n3 个媒体分类失败，仍待人工确认\n级别 · 中",
+                          "lineHeight": 1.5,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "alert_c",
+                          "fill": "$--white",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "邮件附件未匹配\n已出现密码线索，但案件映射尚未命中\n级别 · 中",
+                          "lineHeight": 1.5,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "themes": {
+    "Mode": [
+      "Light",
+      "Dark"
+    ]
+  },
+  "variables": {
+    "--font-primary": {
+      "type": "string",
+      "value": "JetBrains Mono"
+    },
+    "--font-secondary": {
+      "type": "string",
+      "value": "Geist"
+    },
+    "--primary": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#FF8400"
+        },
+        {
+          "value": "#FF8400",
+          "theme": {
+            "Mode": "Dark"
+          }
+        }
+      ]
+    },
+    "--white": {
+      "type": "color",
+      "value": "#FFFFFF"
+    },
+    "--sidebar": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#E7E8E5"
+        },
+        {
+          "value": "#18181B",
+          "theme": {
+            "Mode": "Dark"
+          }
+        }
+      ]
+    },
+    "--sidebar-border": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#CBCCC9"
+        },
+        {
+          "value": "#FFFFFF1A",
+          "theme": {
+            "Mode": "Dark"
+          }
+        }
+      ]
+    },
+    "--sidebar-accent": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#CBCCC9"
+        },
+        {
+          "value": "#2A2A30",
+          "theme": {
+            "Mode": "Dark"
+          }
+        }
+      ]
+    },
+    "--sidebar-accent-foreground": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#18181B"
+        },
+        {
+          "value": "#FAFAFA",
+          "theme": {
+            "Mode": "Dark"
+          }
+        }
+      ]
+    },
+    "--sidebar-foreground": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#666666"
+        },
+        {
+          "value": "#FAFAFA",
+          "theme": {
+            "Mode": "Dark"
+          }
+        }
+      ]
+    },
+    "--monitor-bg": {
+      "type": "color",
+      "value": "#08111F"
+    },
+    "--monitor-bg-alt": {
+      "type": "color",
+      "value": "#0D1A2B"
+    },
+    "--monitor-panel": {
+      "type": "color",
+      "value": "#101C2E"
+    },
+    "--monitor-panel-soft": {
+      "type": "color",
+      "value": "#14243A"
+    },
+    "--monitor-border": {
+      "type": "color",
+      "value": "#213855"
+    },
+    "--monitor-accent": {
+      "type": "color",
+      "value": "#22D3EE"
+    },
+    "--monitor-accent-soft": {
+      "type": "color",
+      "value": "#123847"
+    },
+    "--monitor-success-strong": {
+      "type": "color",
+      "value": "#22C55E"
+    },
+    "--monitor-warning-strong": {
+      "type": "color",
+      "value": "#F59E0B"
+    },
+    "--monitor-danger-strong": {
+      "type": "color",
+      "value": "#F87171"
+    },
+    "--monitor-text-soft": {
+      "type": "color",
+      "value": "#93A4BD"
+    },
+    "--monitor-grid": {
+      "type": "color",
+      "value": "#17304B"
+    }
+  }
+}

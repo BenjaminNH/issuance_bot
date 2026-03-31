@@ -30,3 +30,7 @@ client_secret*.json
 Thumbs.db
 Desktop.ini
 
+# AI tooling
+.codex/
+.cursorignore
+
