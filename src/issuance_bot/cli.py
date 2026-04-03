@@ -403,6 +403,11 @@ def _emit_progress(stage: str, payload: dict[str, object]) -> None:
             f"正在等待扫码，最长等待 {payload.get('wait_for_scan_seconds')} 秒。",
             "扫码成功后会自动导出登录态，不需要手动确认。",
         ]
+    elif stage == "shared_account_confirmed":
+        lines = [
+            "检测到账号已在其他设备登录的确认框，已自动点击“确认”。",
+            f"弹窗文案: {payload.get('modal_message')}",
+        ]
     elif stage == "scan_observation":
         observed_state = str(payload.get("proposal_page_state") or "")
         if observed_state == "login_required":

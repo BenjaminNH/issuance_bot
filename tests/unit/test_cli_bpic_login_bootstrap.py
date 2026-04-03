@@ -53,6 +53,13 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
                     },
                 )
                 progress_callback(
+                    "shared_account_confirmed",
+                    {
+                        "modal_message": "该账号已登陆，是否注销并从当前设备重新登陆？",
+                        "confirm_button_label": "确认",
+                    },
+                )
+                progress_callback(
                     "scan_observation",
                     {
                         "proposal_page_state": "shell_reached",
@@ -96,6 +103,7 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
     assert "二维码已生成，请转给管理员扫码。" in captured_io.out
     assert str(tmp_path / "qr.png") in captured_io.out
     assert str(tmp_path / "qr-share.png") in captured_io.out
+    assert "检测到账号已在其他设备登录的确认框，已自动点击“确认”。" in captured_io.out
     assert "检测到页面只进入了 proposalnew 骨架，还没有拿到真实登录态。" in captured_io.out
     assert "二维码已准备好。" in captured_io.out
     assert "二维码过期时间: 2026-03-26 11:03:09（北京时间）" in captured_io.out

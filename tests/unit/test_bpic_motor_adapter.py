@@ -7,6 +7,7 @@ from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     _analyze_storage_state_dependencies,
     _build_qr_share_image,
     _classify_page_state,
+    _handle_shared_account_modal,
     _login_page_state,
     _share_expiry_label,
 )
@@ -255,3 +256,97 @@ def test_bpic_login_page_state_detects_login_form_when_qr_hidden() -> None:
             raise AssertionError(selector)
 
     assert _login_page_state(_Page()) == "login_form"
+
+
+def test_bpic_shared_account_modal_clicks_confirm_button() -> None:
+    class _Button:
+        def __init__(self, *, label: str, ng_click: str | None = None) -> None:
+            self.label = label
+            self.ng_click = ng_click
+            self.clicked = False
+
+        def is_visible(self) -> bool:
+            return True
+
+        def inner_text(self) -> str:
+            return self.label
+
+        def get_attribute(self, name: str) -> str | None:
+            if name == "value":
+                return self.label
+            if name == "ng-click":
+                return self.ng_click
+            return None
+
+        def click(self) -> None:
+            self.clicked = True
+
+    class _ButtonSet:
+        def __init__(self, buttons: list[_Button]) -> None:
+            self.buttons = buttons
+
+        def count(self) -> int:
+            return len(self.buttons)
+
+        def nth(self, index: int) -> _Button:
+            return self.buttons[index]
+
+    class _Modal:
+        def __init__(self, *, text: str, confirm_button: _Button) -> None:
+            self.text = text
+            self.confirm_button = confirm_button
+
+        def is_visible(self) -> bool:
+            return True
+
+        def inner_text(self) -> str:
+            return self.text
+
+        def locator(self, selector: str) -> _ButtonSet:
+            if selector == "[ng-click='confirm()']":
+                if self.confirm_button.ng_click == "confirm()":
+                    return _ButtonSet([self.confirm_button])
+                return _ButtonSet([])
+            if selector in ("button", "a", "input[type='button']"):
+                return _ButtonSet([self.confirm_button])
+            raise AssertionError(selector)
+
+    class _ModalSet:
+        def __init__(self, modals: list[_Modal]) -> None:
+            self.modals = modals
+
+        def count(self) -> int:
+            return len(self.modals)
+
+        def nth(self, index: int) -> _Modal:
+            return self.modals[index]
+
+    class _Page:
+        def __init__(self, modal: _Modal) -> None:
+            self.modal = modal
+            self.waited_ms: int | None = None
+
+        def locator(self, selector: str) -> _ModalSet:
+            if selector == ".queue-modal-window":
+                return _ModalSet([self.modal])
+            if selector in (".modal-dialog", ".modal", "[role='dialog']"):
+                return _ModalSet([])
+            raise AssertionError(selector)
+
+        def wait_for_timeout(self, value: int) -> None:
+            self.waited_ms = value
+
+    confirm_button = _Button(label="确认", ng_click="confirm()")
+    modal = _Modal(
+        text="极速出单系统 该账号已登陆，是否注销并从当前设备重新登陆？ 取消 确认",
+        confirm_button=confirm_button,
+    )
+    page = _Page(modal)
+
+    result = _handle_shared_account_modal(page)
+
+    assert result is not None
+    assert result["confirm_button_label"] == "确认"
+    assert "该账号已登陆" in str(result["modal_message"])
+    assert confirm_button.clicked is True
+    assert page.waited_ms == 1200

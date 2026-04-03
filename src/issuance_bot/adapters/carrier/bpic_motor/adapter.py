@@ -31,6 +31,17 @@ BPIC_REQUIRED_CASE_FIELDS = (
 )
 HK_TZ = timezone(timedelta(hours=8))
 AUTH_ARTIFACT_TOKENS = ("auth", "token", "session", "login", "ticket", "sso", "jwt", "sid", "user")
+SHARED_ACCOUNT_MODAL_TOKENS = (
+    "该账号已登陆",
+    "该账号已登录",
+    "重新登陆",
+    "重新登录",
+    "其他机器登录",
+    "是否继续",
+    "是否注销并从当前设备重新登陆",
+    "是否注销并从当前设备重新登录",
+)
+SHARED_ACCOUNT_CONFIRM_TOKENS = ("确认", "继续", "继续登录", "重新登录", "重新登陆")
 BPIC_FIELD_CATALOG_SCENARIOS = (
     "default",
     "motorcycle_personal_agent",
@@ -64,6 +75,65 @@ def _login_page_state(page: Page) -> str:
     except PlaywrightError:
         pass
     return "transitioned"
+
+
+def _handle_shared_account_modal(page: Page) -> dict[str, Any] | None:
+    modal_selectors = (".queue-modal-window", ".modal-dialog", ".modal", "[role='dialog']")
+    for selector in modal_selectors:
+        try:
+            modal_locator = page.locator(selector)
+            modal_count = modal_locator.count()
+        except PlaywrightError:
+            continue
+        for index in range(modal_count):
+            modal = modal_locator.nth(index)
+            try:
+                if not modal.is_visible():
+                    continue
+                modal_text = modal.inner_text().strip()
+            except PlaywrightError:
+                continue
+            if not modal_text or not any(token in modal_text for token in SHARED_ACCOUNT_MODAL_TOKENS):
+                continue
+            confirm_label = "确认"
+            confirm_locators = (
+                (modal.locator("[ng-click='confirm()']"), True),
+                (modal.locator("button"), False),
+                (modal.locator("a"), False),
+                (modal.locator("input[type='button']"), False),
+            )
+            for button_locator, is_direct_confirm_action in confirm_locators:
+                try:
+                    button_count = button_locator.count()
+                except PlaywrightError:
+                    continue
+                for button_index in range(button_count):
+                    button = button_locator.nth(button_index)
+                    try:
+                        if not button.is_visible():
+                            continue
+                    except PlaywrightError:
+                        continue
+                    label: str | None = None
+                    try:
+                        label = button.inner_text().strip()
+                    except PlaywrightError:
+                        label = None
+                    if not label:
+                        try:
+                            label = (button.get_attribute("value") or "").strip()
+                        except PlaywrightError:
+                            label = ""
+                    if not is_direct_confirm_action and label not in SHARED_ACCOUNT_CONFIRM_TOKENS:
+                        continue
+                    button.click()
+                    page.wait_for_timeout(1200)
+                    return {
+                        "modal_message": modal_text,
+                        "confirm_button_label": label or confirm_label,
+                        "modal_selector": selector,
+                    }
+    return None
 
 
 def _classify_page_state(
@@ -1083,6 +1153,9 @@ class BpicMotorAdapter:
                 latest_probe: dict[str, Any] = {"proposal_page_state": "awaiting_scan"}
                 last_reported_page_state = "awaiting_scan"
                 while time.monotonic() < deadline:
+                    shared_account_confirmation = _handle_shared_account_modal(page)
+                    if shared_account_confirmation is not None:
+                        report("shared_account_confirmed", **shared_account_confirmation)
                     latest_probe = self._probe_workbench(context)
                     current_login_page_state = _login_page_state(page)
                     if latest_probe["proposal_page_state"] == "workbench_ready":
