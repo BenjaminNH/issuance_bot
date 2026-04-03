@@ -1022,6 +1022,7 @@ class BpicMotorAdapter:
         password: str | None = None,
         wait_for_scan_seconds: int = 180,
         poll_interval_seconds: int = 5,
+        headless: bool = True,
         progress_callback: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> LoginBootstrapResult:
         def report(stage: str, **payload: Any) -> None:
@@ -1071,6 +1072,7 @@ class BpicMotorAdapter:
             storage_state_path=str(self.storage_state_path),
             wait_for_scan_seconds=wait_for_scan_seconds,
             poll_interval_seconds=poll_interval_seconds,
+            headless=headless,
         )
 
         page_screenshot_path = self.diagnostics_dir / "login-page.png"
@@ -1082,7 +1084,7 @@ class BpicMotorAdapter:
         with sync_playwright() as playwright:
             context = playwright.firefox.launch_persistent_context(
                 user_data_dir=str(self.browser_profile_dir),
-                headless=True,
+                headless=headless,
                 viewport={"width": 1600, "height": 1400},
             )
             try:

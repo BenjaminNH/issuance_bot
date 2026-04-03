@@ -214,6 +214,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Polling interval used while waiting for scan completion.",
     )
     bpic_login_parser.add_argument(
+        "--headed",
+        action="store_true",
+        help="Open a visible Firefox window during BPIC login bootstrap.",
+    )
+    bpic_login_parser.add_argument(
         "--json",
         action="store_true",
         help="Print the final BPIC login bootstrap result as JSON.",
@@ -389,6 +394,7 @@ def _emit_progress(stage: str, payload: dict[str, object]) -> None:
             f"浏览器目录: {payload.get('browser_profile_dir')}",
             f"登录态文件: {payload.get('storage_state_path')}",
             f"等待扫码秒数: {payload.get('wait_for_scan_seconds')}",
+            f"浏览器模式: {'可见窗口' if payload.get('headless') is False else '无头后台'}",
         ]
     elif stage == "qr_ready":
         lines = [
@@ -842,6 +848,7 @@ def main(argv: list[str] | None = None) -> int:
             password=args.password,
             wait_for_scan_seconds=int(args.wait_seconds),
             poll_interval_seconds=int(args.poll_seconds),
+            headless=not bool(args.headed),
             progress_callback=_emit_progress,
         )
         _print_bpic_login_result(_json_payload(result), as_json=bool(args.json))

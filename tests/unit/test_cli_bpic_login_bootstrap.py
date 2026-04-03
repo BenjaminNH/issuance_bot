@@ -37,12 +37,14 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
             password: str | None,
             wait_for_scan_seconds: int,
             poll_interval_seconds: int,
+            headless: bool,
             progress_callback=None,
         ) -> object:
             captured["username"] = username
             captured["password"] = password
             captured["wait_for_scan_seconds"] = wait_for_scan_seconds
             captured["poll_interval_seconds"] = poll_interval_seconds
+            captured["headless"] = headless
             if progress_callback is not None:
                 progress_callback(
                     "qr_ready",
@@ -100,6 +102,7 @@ def test_cli_bpic_login_bootstrap_prints_result(monkeypatch, capsys, tmp_path: P
     assert captured["password"] == "secret-001"
     assert captured["wait_for_scan_seconds"] == 30
     assert captured["poll_interval_seconds"] == 3
+    assert captured["headless"] is True
     assert "二维码已生成，请转给管理员扫码。" in captured_io.out
     assert str(tmp_path / "qr.png") in captured_io.out
     assert str(tmp_path / "qr-share.png") in captured_io.out
@@ -126,6 +129,7 @@ def test_cli_bpic_login_bootstrap_can_print_json(monkeypatch, capsys, tmp_path: 
             password: str | None,
             wait_for_scan_seconds: int,
             poll_interval_seconds: int,
+            headless: bool,
             progress_callback=None,
         ) -> object:
             return SimpleNamespace(
@@ -156,3 +160,57 @@ def test_cli_bpic_login_bootstrap_can_print_json(monkeypatch, capsys, tmp_path: 
     payload = json.loads(captured_io.out)
     assert exit_code == 0
     assert payload["status"] == "qr_ready"
+
+
+def test_cli_bpic_login_bootstrap_can_open_visible_browser(monkeypatch, capsys, tmp_path: Path) -> None:
+    context = _FakeContext(tmp_path)
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(cli, "build_app_context", lambda env_file=None, echo_sql=False: context)
+
+    class _FakeAdapter:
+        @classmethod
+        def from_settings(cls, settings: object) -> "_FakeAdapter":
+            return cls()
+
+        def bootstrap_login(
+            self,
+            *,
+            username: str | None,
+            password: str | None,
+            wait_for_scan_seconds: int,
+            poll_interval_seconds: int,
+            headless: bool,
+            progress_callback=None,
+        ) -> object:
+            captured["headless"] = headless
+            if progress_callback is not None:
+                progress_callback(
+                    "bootstrap_start",
+                    {
+                        "browser_profile_dir": str(tmp_path / "profile"),
+                        "storage_state_path": str(tmp_path / "state.json"),
+                        "wait_for_scan_seconds": 300,
+                        "poll_interval_seconds": 5,
+                        "headless": headless,
+                    },
+                )
+            return SimpleNamespace(
+                status="missing_credentials",
+                summary="BPIC login bootstrap requires username and password.",
+                diagnostics={},
+            )
+
+    monkeypatch.setattr(cli, "BpicMotorAdapter", _FakeAdapter)
+
+    exit_code = cli.main(
+        [
+            "bpic-login-bootstrap",
+            "--headed",
+        ]
+    )
+
+    captured_io = capsys.readouterr()
+    assert exit_code == 0
+    assert captured["headless"] is False
+    assert "浏览器模式: 可见窗口" in captured_io.out
