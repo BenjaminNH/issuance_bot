@@ -47,10 +47,12 @@ BPIC_FIELD_CATALOG_SCENARIOS = (
     "motorcycle_personal_agent",
 )
 BPIC_MOTORCYCLE_TEST_DEFAULTS = {
-    "department_name": "43100008--湖南郴州中心支公司常规业务一部",
+    "department_name": "43100004--湖南郴州中心支公司直销业务二部",
     "agent_name": "M430203000391--陈永辉",
     "handler_name": "143049749--陈一男",
     "postal_code": "423000",
+    "policy_city": "郴州市",
+    "policy_county": "北湖区",
 }
 
 
@@ -134,6 +136,15 @@ def _handle_shared_account_modal(page: Page) -> dict[str, Any] | None:
                         "modal_selector": selector,
                     }
     return None
+
+
+def _wait_for_visible_draft_confirmation() -> None:
+    print("BPIC 摩托车录单草稿已填写完成，浏览器将保持打开供人工复核。确认关闭请输入 Y。")
+    while True:
+        command = input("请输入 Y 后关闭浏览器并退出：").strip().lower()
+        if command == "y":
+            return
+        print("当前仍保持浏览器打开。确认无误后请输入 Y。")
 
 
 def _classify_page_state(
@@ -275,14 +286,157 @@ def _set_input_value(page: Page, selector: str, value: str, *, wait_ms: int = 70
     locator = page.locator(selector)
     if locator.count() <= 0:
         return False
-    locator.first.click()
-    locator.first.fill(value)
+    try:
+        locator.first.scroll_into_view_if_needed()
+    except PlaywrightError:
+        pass
+    try:
+        locator.first.fill(value)
+    except PlaywrightError:
+        try:
+            locator.first.click(force=True)
+            locator.first.fill(value)
+        except PlaywrightError:
+            try:
+                locator.first.evaluate(
+                    """
+                    (el, nextValue) => {
+                      el.value = nextValue;
+                      el.dispatchEvent(new Event('input', { bubbles: true }));
+                      el.dispatchEvent(new Event('change', { bubbles: true }));
+                      el.dispatchEvent(new Event('blur', { bubbles: true }));
+                    }
+                    """,
+                    value,
+                )
+            except PlaywrightError:
+                return False
     try:
         locator.first.blur()
     except PlaywrightError:
         page.keyboard.press("Tab")
     page.wait_for_timeout(wait_ms)
     return True
+
+
+def _sync_bpic_tax_models(page: Page, *, wait_ms: int = 1800) -> dict[str, Any]:
+    script = """
+    (async () => {
+      if (!window.angular) {
+        return { ok: false, reason: 'missing_angular' };
+      }
+      const scope = window.angular.element(document.querySelector("ng-form[name='formProposal']") || document.body).scope();
+      const injector = window.angular.element(document.body).injector();
+      if (!scope || !injector) {
+        return { ok: false, reason: 'missing_scope_or_injector' };
+      }
+      const root = injector.get('$rootScope');
+      const proposal = scope.proposal || {};
+      const customer = proposal.customer || {};
+      const insuredObject = proposal.insuredObject || {};
+      const policyCar = insuredObject.policyCar || {};
+      const simpleCar = insuredObject.simpleStadarCar || {};
+      const CI = scope.CI || {};
+      const tax = CI.tax || {};
+      const insured = customer.insured || {};
+      const policyHolder = customer.policyHolder || {};
+      const applyDigest = () => {
+        if (!root.$$phase) {
+          root.$apply();
+        }
+      };
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const plateNo = policyCar.plateNo || '';
+      const plateType = policyCar.plateType || '';
+      const licenseCategory = policyCar.licenseCategory || '';
+      const unladenMass = simpleCar.unladenMass || '';
+      const taxPayerIdentificationCode = insured.identifyNumber || policyHolder.identifyNumber || '';
+      const taxPayerIdentifyNumber = insured.identifyNumber || policyHolder.identifyNumber || '';
+      const taxPayerName = insured.name || policyHolder.name || '';
+
+      if (taxPayerIdentificationCode && !tax.taxPayerIdentificationCode) {
+        tax.taxPayerIdentificationCode = taxPayerIdentificationCode;
+      }
+      if (taxPayerIdentifyNumber && !tax.taxPayerIdentifyNumber) {
+        tax.taxPayerIdentifyNumber = taxPayerIdentifyNumber;
+      }
+      if (taxPayerName && !tax.taxPayerName) {
+        tax.taxPayerName = taxPayerName;
+      }
+      if (licenseCategory && !tax.licenseCategory) {
+        tax.licenseCategory = licenseCategory;
+      }
+      if (typeof scope.setTaxInfo === 'function') {
+        try {
+          scope.setTaxInfo(plateNo, plateType);
+        } catch (error) {
+          // Ignore site-side tax sync errors and continue with model sync fallback.
+        }
+      }
+      applyDigest();
+      await pause(500);
+      if (typeof scope.verificationTax === 'function') {
+        try {
+          scope.verificationTax(proposal);
+        } catch (error) {
+          // verificationTax is best-effort in draft mode.
+        }
+      }
+      applyDigest();
+      await pause(500);
+      if (unladenMass && !tax.unladenMass) {
+        tax.unladenMass = unladenMass;
+      }
+      if (unladenMass && typeof scope.calculateTaxUnit === 'function') {
+        try {
+          scope.calculateTaxUnit(unladenMass);
+        } catch (error) {
+          // Some product branches skip this helper; keep the direct model sync.
+        }
+      }
+      if (typeof scope.setUnladenMassCSBJ === 'function') {
+        try {
+          scope.setUnladenMassCSBJ();
+        } catch (error) {
+          // Not every product flow exposes this helper.
+        }
+      }
+      applyDigest();
+      await pause(500);
+
+      const invalidCoverageFields = Array.from(
+        document.querySelectorAll("ng-form[name='formCoverage'] .ng-invalid-required")
+      ).map((el) => ({
+        tag: el.tagName.toLowerCase(),
+        name: el.getAttribute('name') || '',
+        ng_model: el.getAttribute('ng-model') || '',
+        value: typeof el.value === 'string' ? el.value : '',
+      }));
+
+      return {
+        ok: true,
+        tax_unladen_mass: tax.unladenMass || '',
+        vehicle_unladen_mass: simpleCar.unladenMass || '',
+        tax_license_category: tax.licenseCategory || '',
+        tax_payer_identification_code: tax.taxPayerIdentificationCode || '',
+        tax_payer_identify_number: tax.taxPayerIdentifyNumber || '',
+        tax_payer_name: tax.taxPayerName || '',
+        invalid_coverage_fields: invalidCoverageFields,
+      };
+    })()
+    """
+    try:
+        raw_result = page.evaluate(f"(async () => JSON.stringify(await {script}))()")
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "tax_sync_failed", "detail": str(exc)}
+    try:
+        result = json.loads(raw_result) if isinstance(raw_result, str) and raw_result else {}
+    except json.JSONDecodeError:
+        result = {}
+    page.wait_for_timeout(wait_ms)
+    if isinstance(result, dict):
+        return result
+    return {"ok": False, "reason": "empty_result"}
 
 
 def _click_radio_by_value(page: Page, selector: str, value: str, *, wait_ms: int = 700) -> bool:
@@ -363,6 +517,762 @@ def _select_typeahead_value(
     }
 
 
+def _parse_bpic_lookup_value(value: str) -> tuple[str | None, str]:
+    normalized = " ".join(str(value or "").split()).strip()
+    if not normalized:
+        return None, ""
+    if "--" in normalized:
+        code, name = normalized.split("--", 1)
+        code = code.strip() or None
+        name = name.strip()
+        return code, name
+    if "-" in normalized:
+        code, name = normalized.split("-", 1)
+        code = code.strip() or None
+        name = name.strip()
+        return code, name
+    return None, normalized
+
+
+def _matches_bpic_lookup_text(candidate_text: str, *, code: str | None, name: str) -> bool:
+    normalized = " ".join(str(candidate_text or "").split()).strip()
+    if not normalized:
+        return False
+    normalized_code = (code or "").strip()
+    normalized_name = name.strip()
+    normalized_variants = {
+        normalized,
+        normalized.replace("--", "-"),
+    }
+    if normalized_name and any(normalized_name in item for item in normalized_variants):
+        return True
+    targets = {normalized_name}
+    if normalized_code:
+        targets.add(normalized_code)
+        targets.add(f"{normalized_code}--{normalized_name}")
+        targets.add(f"{normalized_code}-{normalized_name}")
+    return any(target and target in normalized_variants for target in targets)
+
+
+def _select_bpic_lookup_candidate(
+    items: list[dict[str, Any]],
+    *,
+    requested_value: str,
+    code_key: str,
+    name_key: str,
+    fallback_first: bool = False,
+) -> dict[str, Any] | None:
+    request_code, request_name = _parse_bpic_lookup_value(requested_value)
+    best_item: dict[str, Any] | None = None
+    best_score = 0
+    for item in items:
+        candidate_code = str(item.get(code_key) or "").strip()
+        candidate_name = str(item.get(name_key) or "").strip()
+        score = 0
+        if request_name and candidate_name == request_name:
+            score += 10
+        elif request_name and request_name in candidate_name:
+            score += 6
+        if request_code and candidate_code == request_code:
+            score += 10
+        elif request_code and request_code in candidate_code:
+            score += 6
+        if not request_code and request_name and candidate_name:
+            score += 1
+        if score > best_score:
+            best_score = score
+            best_item = item
+    if best_item is not None and best_score > 0:
+        selected = dict(best_item)
+        selected["_match_mode"] = "requested"
+        return selected
+    if fallback_first and items:
+        selected = dict(items[0])
+        selected["_match_mode"] = "first_available"
+        return selected
+    return None
+
+
+def _choose_identify_detail_candidate(
+    detail_candidates: list[dict[str, Any]],
+    *,
+    preferred_code: str | None,
+) -> dict[str, Any] | None:
+    normalized_preferred = str(preferred_code or "").strip()
+    if normalized_preferred:
+        for candidate in detail_candidates:
+            if str(candidate.get("detail_code") or "").strip() == normalized_preferred and int(candidate.get("info_count") or 0) > 0:
+                return candidate
+    for candidate in detail_candidates:
+        if int(candidate.get("info_count") or 0) > 0:
+            return candidate
+    return None
+
+
+def _apply_bpic_identify_zx_selection(
+    page: Page,
+    *,
+    wait_ms: int = 1800,
+) -> dict[str, Any]:
+    script = """
+    (async () => {
+      if (!window.angular) {
+        return { ok: false, reason: 'missing_angular' };
+      }
+      const scope = window.angular.element(document.querySelector('#identifyDetail') || document.body).scope();
+      const injector = window.angular.element(document.body).injector();
+      if (!scope || !injector) {
+        return { ok: false, reason: 'missing_scope_or_injector' };
+      }
+      const root = injector.get('$rootScope');
+      scope.proposal.saleInfo.identifyType = '006';
+      if (typeof scope.changeIdentifyType === 'function') {
+        scope.changeIdentifyType(scope.proposal.saleInfo.identifyType);
+      }
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const selectedDetail = scope.proposal?.saleInfo?.identifyDetail || '';
+      const selectedBusinessAttribute = scope.proposal?.saleInfo?.businessAttribute || '';
+      const identifyDetailText = document.querySelector("select[ng-model='proposal.saleInfo.identifyDetail']")?.selectedOptions?.[0]?.textContent?.trim() || '';
+      const businessAttributeText = document.querySelector("select[ng-model='proposal.saleInfo.businessAttribute']")?.selectedOptions?.[0]?.textContent?.trim() || '';
+      return {
+        ok: true,
+        identify_type: scope.proposal?.saleInfo?.identifyType || '',
+        identify_detail: selectedDetail,
+        identify_detail_text: identifyDetailText,
+        identify_info: scope.proposal?.saleInfo?.identifyInfo || '',
+        identify_info_visible: !!document.querySelector("select[ng-model='proposal.saleInfo.identifyInfo']"),
+        business_attribute: selectedBusinessAttribute,
+        business_attribute_text: businessAttributeText,
+      };
+    })()
+    """
+    try:
+        raw_result = page.evaluate(f"(async () => JSON.stringify(await {script}))()")
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "identify_zx_failed", "detail": str(exc)}
+    try:
+        result = json.loads(raw_result) if isinstance(raw_result, str) and raw_result else {}
+    except json.JSONDecodeError:
+        result = {}
+    page.wait_for_timeout(wait_ms)
+    if isinstance(result, dict):
+        return result
+    return {"ok": False, "reason": "empty_result"}
+
+
+def _apply_bpic_button_lookup_selection(
+    page: Page,
+    *,
+    value: str,
+    kind: str,
+    wait_ms: int = 1800,
+) -> dict[str, Any]:
+    payload = json.dumps({"value": value, "kind": kind}, ensure_ascii=False)
+    script = """
+    (async () => {
+      const { value, kind } = __PAYLOAD__;
+      if (!window.angular) {
+        return { ok: false, reason: 'missing_angular' };
+      }
+      const el = document.querySelector('#comName')
+        || document.querySelector("input[ng-model='infoToView.agentName']")
+        || document.querySelector('#handlerName')
+        || document.body;
+      const scope = window.angular.element(el).scope();
+      const injector = window.angular.element(document.body).injector();
+      if (!scope || !injector) {
+        return { ok: false, reason: 'missing_scope_or_injector' };
+      }
+      const root = injector.get('$rootScope');
+      const ownerScope = (prop) => {
+        let current = scope;
+        while (current) {
+          if (Object.prototype.hasOwnProperty.call(current, prop)) {
+            return current;
+          }
+          current = current.$parent;
+        }
+        return scope;
+      };
+      const setScopeValue = (prop, value) => {
+        ownerScope(prop)[prop] = value;
+      };
+      const normalize = (input) => String(input || '').replace(/\\s+/g, ' ').trim();
+      const parseCodeName = (input) => {
+        const normalized = normalize(input);
+        if (normalized.includes('--')) {
+          const parts = normalized.split('--', 2);
+          return { code: normalize(parts[0]), name: normalize(parts[1]) };
+        }
+        if (normalized.includes('-')) {
+          const parts = normalized.split('-', 2);
+          return { code: normalize(parts[0]), name: normalize(parts[1]) };
+        }
+        return { code: '', name: normalized };
+      };
+      const target = parseCodeName(value);
+      const targetName = target.name;
+      const targetCode = target.code;
+      const candidates = [target.code, target.name, normalize(value)].filter((item, index, items) => item && items.indexOf(item) === index);
+
+      const scoreItem = (candidateCode, candidateName) => {
+        const codeValue = normalize(candidateCode);
+        const nameValue = normalize(candidateName);
+        let score = 0;
+        if (targetName && nameValue === targetName) score += 10;
+        else if (targetName && nameValue.includes(targetName)) score += 6;
+        if (targetCode && codeValue === targetCode) score += 10;
+        else if (targetCode && codeValue.includes(targetCode)) score += 6;
+        if (!targetCode && targetName && nameValue) score += 1;
+        return score;
+      };
+
+      const chooseBest = (items, codeKey, nameKey) => {
+        let bestItem = null;
+        let bestScore = 0;
+        for (let index = 0; index < items.length; index += 1) {
+          const item = items[index];
+          const score = scoreItem(item[codeKey], item[nameKey]);
+          if (score > bestScore) {
+            bestScore = score;
+            bestItem = item;
+          }
+        }
+        return bestScore > 0 ? bestItem : null;
+      };
+
+      const closeTrees = () => {
+        setScopeValue('hideTree', true);
+        setScopeValue('handlerNameTree', true);
+        setScopeValue('agentNameTree', true);
+        setScopeValue('empNameTree', true);
+        setScopeValue('underUnitNameTree', true);
+        setScopeValue('carShopNameTree', true);
+        setScopeValue('intermediaryAgentNameTree', true);
+        setScopeValue('salesAgentTree', true);
+        setScopeValue('identifyVipTree', true);
+      };
+
+      if (kind === 'department') {
+        let items = [];
+        for (let index = 0; index < candidates.length; index += 1) {
+          items = await scope.getComInfo(candidates[index]) || [];
+          if (items.length > 0) break;
+        }
+        const item = chooseBest(items, 'comCode', 'comName');
+        if (!item || typeof scope.setOrganizationTreeNode !== 'function') {
+          return { ok: false, reason: 'department_not_found' };
+        }
+        setScopeValue('hideTree', false);
+        scope.setOrganizationTreeNode('logCom', item);
+      } else if (kind === 'agent') {
+        if (!scope.infoToView || !scope.infoToView.comName) {
+          return { ok: false, reason: 'department_required' };
+        }
+        scope.filterAgent(targetCode || targetName || '', '');
+        const items = scope.agentsInfoList || scope.agentsList || [];
+        const item = chooseBest(items, 'agentCode', 'agentName');
+        if (!item || typeof scope.setOrganizationTreeNode !== 'function') {
+          return { ok: false, reason: 'agent_not_found' };
+        }
+        setScopeValue('agentNameTree', false);
+        scope.setOrganizationTreeNode('agent', item);
+        if (typeof scope.setSalesAndProfessionalNo === 'function') {
+          scope.setSalesAndProfessionalNo(scope.proposal?.saleInfo?.businessCategories2);
+        }
+      } else if (kind === 'handler') {
+        if (typeof scope.toggleTree === 'function') {
+          closeTrees();
+          scope.toggleTree('handlerName');
+          if (!root.$$phase) {
+            root.$apply();
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        }
+        if (typeof scope.setSalesAndProfessionalNo === 'function') {
+          scope.setSalesAndProfessionalNo(scope.proposal?.saleInfo?.businessCategories2);
+        }
+        if (!root.$$phase) {
+          root.$apply();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        let items = Array.isArray(scope.allSalesMan) ? scope.allSalesMan : [];
+        const item = chooseBest(items, 'userCode', 'userName') || items[0] || null;
+        if (!item || typeof scope.setOrganizationTreeNode !== 'function') {
+          return { ok: false, reason: 'handler_not_found' };
+        }
+        setScopeValue('handlerNameTree', false);
+        scope.setOrganizationTreeNode('handler', item);
+      } else {
+        return { ok: false, reason: 'unsupported_kind' };
+      }
+
+      closeTrees();
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      return {
+        ok: true,
+        selected: kind === 'department'
+          ? (scope.infoToView?.comName || '')
+          : kind === 'agent'
+            ? (scope.infoToView?.agentName || '')
+            : (scope.infoToView?.handlerName || ''),
+        saleInfo: {
+          comCode: scope.proposal?.saleInfo?.comCode || '',
+          agentCode: scope.proposal?.saleInfo?.agentCode || '',
+          agreementNo: scope.proposal?.saleInfo?.agreementNo || '',
+          handlerCode: scope.proposal?.saleInfo?.handlerCode || '',
+          handlerPhone: scope.proposal?.saleInfo?.handlerPhone || '',
+          cityCode: scope.proposal?.saleInfo?.cityCode || '',
+          countyCode: scope.proposal?.saleInfo?.countyCode || '',
+        },
+        infoToView: {
+          comName: scope.infoToView?.comName || '',
+          agentName: scope.infoToView?.agentName || '',
+          handlerName: scope.infoToView?.handlerName || '',
+        },
+      };
+    })()
+    """
+    try:
+        raw_result = page.evaluate(f"(async () => JSON.stringify(await {script.replace('__PAYLOAD__', payload)}))()")
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "button_lookup_failed", "detail": str(exc)}
+    try:
+        result = json.loads(raw_result) if isinstance(raw_result, str) and raw_result else {}
+    except json.JSONDecodeError:
+        result = {}
+    page.wait_for_timeout(wait_ms)
+    if isinstance(result, dict):
+        return result
+    return {"ok": False, "reason": "empty_result"}
+
+
+def _query_bpic_handler_candidates(page: Page, *, wait_ms: int = 1800) -> dict[str, Any]:
+    script = """
+    (async () => {
+      if (!window.angular) {
+        return { ok: false, reason: 'missing_angular' };
+      }
+      const scope = window.angular.element(document.querySelector('#handlerName') || document.body).scope();
+      const injector = window.angular.element(document.body).injector();
+      if (!scope || !injector) {
+        return { ok: false, reason: 'missing_scope_or_injector' };
+      }
+      const root = injector.get('$rootScope');
+      const ownerScope = (prop) => {
+        let current = scope;
+        while (current) {
+          if (Object.prototype.hasOwnProperty.call(current, prop)) {
+            return current;
+          }
+          current = current.$parent;
+        }
+        return scope;
+      };
+      const setScopeValue = (prop, value) => {
+        ownerScope(prop)[prop] = value;
+      };
+      const closeTrees = () => {
+        setScopeValue('hideTree', true);
+        setScopeValue('handlerNameTree', true);
+        setScopeValue('agentNameTree', true);
+        setScopeValue('empNameTree', true);
+        setScopeValue('underUnitNameTree', true);
+        setScopeValue('carShopNameTree', true);
+        setScopeValue('intermediaryAgentNameTree', true);
+        setScopeValue('salesAgentTree', true);
+        setScopeValue('identifyVipTree', true);
+      };
+      closeTrees();
+      if (typeof scope.toggleTree === 'function') {
+        scope.toggleTree('handlerName');
+        if (!root.$$phase) {
+          root.$apply();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
+      if (typeof scope.setSalesAndProfessionalNo === 'function') {
+        scope.setSalesAndProfessionalNo(scope.proposal?.saleInfo?.businessCategories2);
+      }
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      let items = Array.isArray(scope.allSalesMan) ? scope.allSalesMan : [];
+      if (items.length <= 0 && typeof scope.toggleTree === 'function') {
+        scope.toggleTree('handlerName');
+        if (!root.$$phase) {
+          root.$apply();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        items = Array.isArray(scope.allSalesMan) ? scope.allSalesMan : [];
+      }
+      closeTrees();
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      return {
+        ok: true,
+        candidates: items.map((item) => ({
+          userCode: item?.userCode || '',
+          userName: item?.userName || '',
+        })),
+      };
+    })()
+    """
+    try:
+        raw_result = page.evaluate(f"(async () => JSON.stringify(await {script}))()")
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "handler_candidates_failed", "detail": str(exc)}
+    try:
+        result = json.loads(raw_result) if isinstance(raw_result, str) and raw_result else {}
+    except json.JSONDecodeError:
+        result = {}
+    page.wait_for_timeout(wait_ms)
+    if isinstance(result, dict):
+        return result
+    return {"ok": False, "reason": "empty_result"}
+
+
+def _apply_bpic_handler_selection(
+    page: Page,
+    *,
+    value: str,
+    wait_ms: int = 1800,
+) -> dict[str, Any]:
+    candidates_result = _query_bpic_handler_candidates(page, wait_ms=wait_ms)
+    if not candidates_result.get("ok"):
+        return candidates_result
+    candidates = candidates_result.get("candidates")
+    if not isinstance(candidates, list):
+        return {"ok": False, "reason": "invalid_candidates"}
+    selected_item = _select_bpic_lookup_candidate(
+        [item for item in candidates if isinstance(item, dict)],
+        requested_value=value,
+        code_key="userCode",
+        name_key="userName",
+        fallback_first=True,
+    )
+    if selected_item is None:
+        return {
+            "ok": False,
+            "reason": "handler_not_found",
+            "candidate_count": len(candidates),
+        }
+    payload = json.dumps(
+        {
+            "userCode": str(selected_item.get("userCode") or ""),
+            "userName": str(selected_item.get("userName") or ""),
+        },
+        ensure_ascii=False,
+    )
+    script = """
+    (async () => {
+      const target = __PAYLOAD__;
+      if (!window.angular) {
+        return { ok: false, reason: 'missing_angular' };
+      }
+      const scope = window.angular.element(document.querySelector('#handlerName') || document.body).scope();
+      const injector = window.angular.element(document.body).injector();
+      if (!scope || !injector) {
+        return { ok: false, reason: 'missing_scope_or_injector' };
+      }
+      const root = injector.get('$rootScope');
+      const ownerScope = (prop) => {
+        let current = scope;
+        while (current) {
+          if (Object.prototype.hasOwnProperty.call(current, prop)) {
+            return current;
+          }
+          current = current.$parent;
+        }
+        return scope;
+      };
+      const setScopeValue = (prop, value) => {
+        ownerScope(prop)[prop] = value;
+      };
+      const closeTrees = () => {
+        setScopeValue('hideTree', true);
+        setScopeValue('handlerNameTree', true);
+        setScopeValue('agentNameTree', true);
+        setScopeValue('empNameTree', true);
+        setScopeValue('underUnitNameTree', true);
+        setScopeValue('carShopNameTree', true);
+        setScopeValue('intermediaryAgentNameTree', true);
+        setScopeValue('salesAgentTree', true);
+        setScopeValue('identifyVipTree', true);
+      };
+      const items = Array.isArray(scope.allSalesMan) ? scope.allSalesMan : [];
+      const item = items.find((candidate) => String(candidate?.userCode || '') === target.userCode)
+        || items.find((candidate) => String(candidate?.userName || '') === target.userName);
+      if (!item || typeof scope.setOrganizationTreeNode !== 'function') {
+        return { ok: false, reason: 'handler_apply_not_found' };
+      }
+      setScopeValue('handlerNameTree', false);
+      scope.setOrganizationTreeNode('handler', item);
+      closeTrees();
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      return {
+        ok: true,
+        selected: scope.infoToView?.handlerName || '',
+        saleInfo: {
+          handlerCode: scope.proposal?.saleInfo?.handlerCode || '',
+          handlerPhone: scope.proposal?.saleInfo?.handlerPhone || '',
+        },
+      };
+    })()
+    """
+    try:
+        raw_result = page.evaluate(f"(async () => JSON.stringify(await {script.replace('__PAYLOAD__', payload)}))()")
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "handler_apply_failed", "detail": str(exc)}
+    try:
+        result = json.loads(raw_result) if isinstance(raw_result, str) and raw_result else {}
+    except json.JSONDecodeError:
+        result = {}
+    page.wait_for_timeout(wait_ms)
+    if not isinstance(result, dict):
+        return {"ok": False, "reason": "empty_result"}
+    result["requested_value"] = value
+    result["match_mode"] = selected_item.get("_match_mode")
+    result["candidate_count"] = len(candidates)
+    result["selected_candidate"] = {
+        "userCode": selected_item.get("userCode"),
+        "userName": selected_item.get("userName"),
+    }
+    return result
+
+
+def _apply_bpic_identify_info_selection(
+    page: Page,
+    *,
+    preferred_type: str = "001",
+    preferred_detail: str = "00010",
+    wait_ms: int = 1800,
+) -> dict[str, Any]:
+    payload = json.dumps(
+        {
+            "preferred_type": preferred_type,
+            "preferred_detail": preferred_detail,
+        },
+        ensure_ascii=False,
+    )
+    probe_script = """
+    (async () => {
+      const { preferred_type } = __PAYLOAD__;
+      if (!window.angular) {
+        return { ok: false, reason: 'missing_angular' };
+      }
+      const scope = window.angular.element(document.querySelector('#identifyDetail') || document.body).scope();
+      const injector = window.angular.element(document.body).injector();
+      if (!scope || !injector) {
+        return { ok: false, reason: 'missing_scope_or_injector' };
+      }
+      const root = injector.get('$rootScope');
+      scope.proposal.saleInfo.identifyType = preferred_type || scope.proposal.saleInfo.identifyType || '001';
+      if (typeof scope.changeIdentifyType === 'function') {
+        scope.changeIdentifyType(scope.proposal.saleInfo.identifyType);
+      }
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      const details = Array.isArray(scope.identifyDetailList) ? scope.identifyDetailList : [];
+      const results = [];
+      for (const detail of details) {
+        scope.proposal.saleInfo.identifyDetail = detail?.c_CDE || '';
+        if (typeof scope.changeIdentifyDetail === 'function') {
+          scope.changeIdentifyDetail();
+        }
+        if (!root.$$phase) {
+          root.$apply();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const infoList = (Array.isArray(scope.infoToView?.identifyInfoList) ? scope.infoToView.identifyInfoList : []).filter(
+          (item) => item?.c_IDTF_TYP === scope.proposal.saleInfo.identifyType && item?.c_IDTF_DTL === scope.proposal.saleInfo.identifyDetail
+        );
+        results.push({
+          detail_code: detail?.c_CDE || '',
+          detail_name: detail?.c_DISP_CDE || '',
+          info_count: infoList.length,
+          first_info_code: infoList[0]?.c_IDTF_CDE || '',
+          first_info_name: infoList[0]?.c_IDTF_NME || '',
+        });
+      }
+      return {
+        ok: true,
+        identify_type: scope.proposal.saleInfo.identifyType || '',
+        detail_candidates: results,
+      };
+    })()
+    """
+    try:
+        raw_probe = page.evaluate(f"(async () => JSON.stringify(await {probe_script.replace('__PAYLOAD__', payload)}))()")
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "identify_probe_failed", "detail": str(exc)}
+    try:
+        probe_result = json.loads(raw_probe) if isinstance(raw_probe, str) and raw_probe else {}
+    except json.JSONDecodeError:
+        probe_result = {}
+    if not isinstance(probe_result, dict) or not probe_result.get("ok"):
+        return probe_result if isinstance(probe_result, dict) else {"ok": False, "reason": "empty_result"}
+    detail_candidates = probe_result.get("detail_candidates")
+    if not isinstance(detail_candidates, list):
+        return {"ok": False, "reason": "invalid_detail_candidates"}
+    selected_detail = _choose_identify_detail_candidate(
+        [item for item in detail_candidates if isinstance(item, dict)],
+        preferred_code=preferred_detail,
+    )
+    if selected_detail is None:
+        return {
+            "ok": False,
+            "reason": "identify_info_not_found",
+            "identify_type": probe_result.get("identify_type"),
+            "detail_candidates": detail_candidates,
+        }
+    apply_payload = json.dumps(
+        {
+            "identify_type": str(probe_result.get("identify_type") or preferred_type),
+            "detail_code": str(selected_detail.get("detail_code") or ""),
+        },
+        ensure_ascii=False,
+    )
+    apply_script = """
+    (async () => {
+      const { identify_type, detail_code } = __PAYLOAD__;
+      if (!window.angular) {
+        return { ok: false, reason: 'missing_angular' };
+      }
+      const scope = window.angular.element(document.querySelector('#identifyDetail') || document.body).scope();
+      const injector = window.angular.element(document.body).injector();
+      if (!scope || !injector) {
+        return { ok: false, reason: 'missing_scope_or_injector' };
+      }
+      const root = injector.get('$rootScope');
+      scope.proposal.saleInfo.identifyType = identify_type || scope.proposal.saleInfo.identifyType || '001';
+      if (typeof scope.changeIdentifyType === 'function') {
+        scope.changeIdentifyType(scope.proposal.saleInfo.identifyType);
+      }
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      scope.proposal.saleInfo.identifyDetail = detail_code || scope.proposal.saleInfo.identifyDetail || '';
+      if (typeof scope.changeIdentifyDetail === 'function') {
+        scope.changeIdentifyDetail();
+      }
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const infoList = (Array.isArray(scope.infoToView?.identifyInfoList) ? scope.infoToView.identifyInfoList : []).filter(
+        (item) => item?.c_IDTF_TYP === scope.proposal.saleInfo.identifyType && item?.c_IDTF_DTL === scope.proposal.saleInfo.identifyDetail
+      );
+      const firstInfo = infoList[0] || null;
+      scope.proposal.saleInfo.identifyInfo = firstInfo?.c_IDTF_CDE || '';
+      if (typeof scope.updateIdentifyVip === 'function') {
+        scope.updateIdentifyVip();
+      }
+      if (!root.$$phase) {
+        root.$apply();
+      }
+      return {
+        ok: true,
+        identify_type: scope.proposal.saleInfo.identifyType || '',
+        identify_detail: scope.proposal.saleInfo.identifyDetail || '',
+        identify_info: scope.proposal.saleInfo.identifyInfo || '',
+        identify_info_label: firstInfo ? `${firstInfo.c_IDTF_CDE || ''}-${firstInfo.c_IDTF_NME || ''}` : '',
+      };
+    })()
+    """
+    try:
+        raw_apply = page.evaluate(f"(async () => JSON.stringify(await {apply_script.replace('__PAYLOAD__', apply_payload)}))()")
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "identify_apply_failed", "detail": str(exc)}
+    try:
+        apply_result = json.loads(raw_apply) if isinstance(raw_apply, str) and raw_apply else {}
+    except json.JSONDecodeError:
+        apply_result = {}
+    page.wait_for_timeout(wait_ms)
+    if not isinstance(apply_result, dict):
+        return {"ok": False, "reason": "empty_result"}
+    apply_result["preferred_detail"] = preferred_detail
+    apply_result["selected_detail"] = {
+        "detail_code": selected_detail.get("detail_code"),
+        "detail_name": selected_detail.get("detail_name"),
+        "info_count": selected_detail.get("info_count"),
+    }
+    apply_result["detail_candidates"] = detail_candidates
+    return apply_result
+
+
+def _select_lookup_tree_value(
+    page: Page,
+    *,
+    toggle_selector: str,
+    item_selector: str,
+    value: str,
+    wait_ms: int = 1800,
+) -> dict[str, Any]:
+    toggle = page.locator(toggle_selector)
+    if toggle.count() <= 0:
+        return {"ok": False, "reason": "missing_toggle"}
+
+    try:
+        toggle.first.click(force=True)
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "toggle_click_failed", "detail": str(exc)}
+
+    page.wait_for_timeout(1200)
+    code, name = _parse_bpic_lookup_value(value)
+    items = page.locator(item_selector)
+    try:
+        item_count = items.count()
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "list_read_failed", "detail": str(exc)}
+
+    selected_text: str | None = None
+    for index in range(item_count):
+        item = items.nth(index)
+        try:
+            if not item.is_visible():
+                continue
+            item_text = " ".join(item.inner_text().split()).strip()
+        except PlaywrightError:
+            continue
+        if not _matches_bpic_lookup_text(item_text, code=code, name=name):
+            continue
+        try:
+            item.click(force=True)
+        except PlaywrightError as exc:
+            return {"ok": False, "reason": "item_click_failed", "detail": str(exc), "candidate": item_text}
+        selected_text = item_text
+        page.wait_for_timeout(wait_ms)
+        break
+
+    if selected_text is None:
+        return {
+            "ok": False,
+            "reason": "no_matching_item",
+            "code": code,
+            "name": name,
+        }
+
+    return {
+        "ok": True,
+        "selected": selected_text,
+        "code": code,
+        "name": name,
+    }
+
+
 def _apply_angular_typeahead_selection(
     page: Page,
     *,
@@ -385,6 +1295,19 @@ def _apply_angular_typeahead_selection(
         return { ok: false, reason: 'missing_scope_or_injector' };
       }
       const root = injector.get('$rootScope');
+      const ownerScope = (prop) => {
+        let current = scope;
+        while (current) {
+          if (Object.prototype.hasOwnProperty.call(current, prop)) {
+            return current;
+          }
+          current = current.$parent;
+        }
+        return scope;
+      };
+      const setScopeValue = (prop, value) => {
+        ownerScope(prop)[prop] = value;
+      };
       const normalize = (input) => String(input || '').replace(/\\s+/g, ' ').trim();
       const parseCodeName = (input) => {
         const normalized = normalize(input);
@@ -474,9 +1397,23 @@ def _apply_angular_typeahead_selection(
         const item = items[index];
         scope.infoToView.agentName = `${item.agentCode}-${item.agentName}`;
         scope.chooseAgent(scope.infoToView.agentName);
+        if (typeof scope.setSalesAndProfessionalNo === 'function') {
+          scope.setSalesAndProfessionalNo(scope.proposal?.saleInfo?.businessCategories2);
+        }
       }
 
       if (kind === 'handler') {
+        if (typeof scope.setSalesAndProfessionalNo === 'function') {
+          scope.setSalesAndProfessionalNo(scope.proposal?.saleInfo?.businessCategories2);
+        }
+        setScopeValue('hideTree', true);
+        setScopeValue('handlerNameTree', true);
+        setScopeValue('agentNameTree', true);
+        setScopeValue('empNameTree', true);
+        if (!root.$$phase) {
+          root.$apply();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
         const items = await queryItems((keyword) => scope.searchSalesMan(keyword, 'handlerName'));
         const index = exactIndex(
           items,
@@ -547,9 +1484,68 @@ def _capture_bpic_sale_info(page: Page) -> dict[str, Any]:
         agreement_no_model: scope.proposal?.saleInfo?.agreementNo || '',
         handler_code: scope.proposal?.saleInfo?.handlerCode || '',
         handler_phone_model: scope.proposal?.saleInfo?.handlerPhone || '',
+        business_attribute_model: scope.proposal?.saleInfo?.businessAttribute || '',
         department_display: scope.infoToView?.comName || '',
         agent_display: scope.infoToView?.agentName || '',
         handler_display: scope.infoToView?.handlerName || '',
+      };
+    })()
+    """
+    try:
+        raw_result = page.evaluate(f"JSON.stringify({script})")
+    except PlaywrightError:
+        return {}
+    if not isinstance(raw_result, str) or not raw_result:
+        return {}
+    try:
+        result = json.loads(raw_result)
+    except json.JSONDecodeError:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def _capture_bpic_calculation_state(page: Page) -> dict[str, Any]:
+    script = """
+    (() => {
+      if (!window.angular) {
+        return {};
+      }
+      const scope = window.angular.element(document.querySelector("ng-form[name='formProposal']") || document.body).scope();
+      const formProposal = scope?.formProposal;
+      const calculateButton = document.querySelector("button[ng-click='calculate();queryQuoteList()']");
+      const submitButton = document.querySelector("button[ng-click='submit()']");
+      const invalidForms = [];
+      const pushIfInvalid = (name, form) => {
+        if (form && form.$invalid) {
+          invalidForms.push(name);
+        }
+      };
+      pushIfInvalid('formProposal', formProposal);
+      pushIfInvalid('formChannel.trialRequired', formProposal?.formChannel?.trialRequired);
+      pushIfInvalid('formVehicle.trialRequired', formProposal?.formVehicle?.trialRequired);
+      pushIfInvalid('formVehicle.trialRequired1', formProposal?.formVehicle?.trialRequired1);
+      pushIfInvalid('formVehicle.trialRequired2', formProposal?.formVehicle?.trialRequired2);
+      pushIfInvalid('formClient.trialRequired', formProposal?.formClient?.trialRequired);
+      pushIfInvalid('formClient.trialRequired1', formProposal?.formClient?.trialRequired1);
+      pushIfInvalid('formCoverage.trialRequired', formProposal?.formCoverage?.trialRequired);
+      pushIfInvalid('formCoverage.trialRequired1', formProposal?.formCoverage?.trialRequired1);
+      pushIfInvalid('formCoverage.trialRequired2', formProposal?.formCoverage?.trialRequired2);
+      pushIfInvalid('formCoverage.trialRequired3', formProposal?.formCoverage?.trialRequired3);
+      pushIfInvalid('formCoverage.trialRequired4', formProposal?.formCoverage?.trialRequired4);
+      pushIfInvalid('formCoverage.trialRequired5', formProposal?.formCoverage?.trialRequired5);
+      return {
+        calculate_disabled: calculateButton?.disabled ?? null,
+        submit_disabled: submitButton?.disabled ?? null,
+        calculate_overlay_visible: !!document.querySelector("div[ng-if*='BI.coverage.length<1'][style*='width:93px']"),
+        submit_overlay_visible: !!document.querySelector("div[ng-if='!infoToView.isCalculate || formProposal.$invalid ||trial']"),
+        invalid_forms: invalidForms,
+        form_proposal_invalid: formProposal?.$invalid ?? null,
+        trial: scope?.trial ?? null,
+        is_calculate: scope?.infoToView?.isCalculate ?? null,
+        usage_type_approved: scope?.infoToView?.usageTypeApproved ?? null,
+        in_show_view: scope?.infoToView?.inShowView ?? null,
+        bi_coverage_length: Array.isArray(scope?.BI?.coverage) ? scope.BI.coverage.length : null,
+        di_coverage_length: Array.isArray(scope?.DI?.coverage) ? scope.DI.coverage.length : null,
       };
     })()
     """
@@ -1904,6 +2900,7 @@ class BpicMotorAdapter:
         dialogs: list[dict[str, Any]] = []
         steps: list[dict[str, Any]] = []
         stages: list[dict[str, Any]] = []
+        wait_for_manual_close = False
 
         with sync_playwright() as playwright:
             browser = playwright.firefox.launch(headless=headless)
@@ -1986,12 +2983,18 @@ class BpicMotorAdapter:
                         }
                     )
 
-                    department_result = _apply_angular_typeahead_selection(
+                    department_result = _apply_bpic_button_lookup_selection(
                         page,
-                        selector="#comName",
                         value=department_name,
                         kind="department",
                     )
+                    if not department_result.get("ok"):
+                        department_result = _apply_angular_typeahead_selection(
+                            page,
+                            selector="#comName",
+                            value=department_name,
+                            kind="department",
+                        )
                     if not department_result.get("selected"):
                         department_result = _select_typeahead_value(
                             page,
@@ -2000,19 +3003,71 @@ class BpicMotorAdapter:
                         )
                     steps.append(
                         {
-                            "action": "typeahead",
+                            "action": "department_lookup",
                             "field": "department_name",
                             "value": department_name,
                             "result": department_result,
                         }
                     )
 
-                    agent_result = _apply_angular_typeahead_selection(
+                    policy_city = BPIC_MOTORCYCLE_TEST_DEFAULTS["policy_city"]
+                    policy_county = BPIC_MOTORCYCLE_TEST_DEFAULTS["policy_county"]
+                    city_selected = _select_option_by_label(
                         page,
-                        selector="input[ng-model='infoToView.agentName']",
+                        "#cityCode",
+                        policy_city,
+                        wait_ms=1500,
+                    )
+                    steps.append(
+                        {
+                            "action": "select_option",
+                            "field": "policy_city",
+                            "selector": "#cityCode",
+                            "label": policy_city,
+                            "applied": city_selected,
+                        }
+                    )
+                    county_selected = _select_option_by_label(
+                        page,
+                        "#countyCode",
+                        policy_county,
+                        wait_ms=1500,
+                    )
+                    if not county_selected:
+                        fallback_county = _select_first_nonempty_option(page, "#countyCode", wait_ms=1500)
+                        county_selected = fallback_county is not None
+                        steps.append(
+                            {
+                                "action": "select_first_option",
+                                "field": "policy_county",
+                                "selector": "#countyCode",
+                                "selected": fallback_county,
+                                "applied": county_selected,
+                            }
+                        )
+                    else:
+                        steps.append(
+                            {
+                                "action": "select_option",
+                                "field": "policy_county",
+                                "selector": "#countyCode",
+                                "label": policy_county,
+                                "applied": county_selected,
+                            }
+                        )
+
+                    agent_result = _apply_bpic_button_lookup_selection(
+                        page,
                         value=agent_name,
                         kind="agent",
                     )
+                    if not agent_result.get("ok"):
+                        agent_result = _apply_angular_typeahead_selection(
+                            page,
+                            selector="input[ng-model='infoToView.agentName']",
+                            value=agent_name,
+                            kind="agent",
+                        )
                     if not agent_result.get("selected"):
                         agent_result = _select_typeahead_value(
                             page,
@@ -2021,7 +3076,7 @@ class BpicMotorAdapter:
                         )
                     steps.append(
                         {
-                            "action": "typeahead",
+                            "action": "agent_lookup",
                             "field": "agent_name",
                             "value": agent_name,
                             "result": agent_result,
@@ -2038,12 +3093,14 @@ class BpicMotorAdapter:
                         }
                     )
 
-                    handler_result = _apply_angular_typeahead_selection(
-                        page,
-                        selector="#handlerName",
-                        value=handler_name,
-                        kind="handler",
-                    )
+                    handler_result = _apply_bpic_handler_selection(page, value=handler_name)
+                    if not handler_result.get("ok"):
+                        handler_result = _apply_angular_typeahead_selection(
+                            page,
+                            selector="#handlerName",
+                            value=handler_name,
+                            kind="handler",
+                        )
                     if not handler_result.get("selected"):
                         handler_result = _select_typeahead_value(
                             page,
@@ -2053,10 +3110,19 @@ class BpicMotorAdapter:
                         )
                     steps.append(
                         {
-                            "action": "typeahead",
+                            "action": "handler_lookup",
                             "field": "handler_name",
                             "value": handler_name,
                             "result": handler_result,
+                        }
+                    )
+
+                    identify_result = _apply_bpic_identify_zx_selection(page)
+                    steps.append(
+                        {
+                            "action": "identify_zx_selection",
+                            "field": "identify_type",
+                            "result": identify_result,
                         }
                     )
 
@@ -2177,6 +3243,15 @@ class BpicMotorAdapter:
                         }
                     )
 
+                    tax_sync_result = _sync_bpic_tax_models(page)
+                    steps.append(
+                        {
+                            "action": "sync_tax_models",
+                            "field": "ci_tax",
+                            "result": tax_sync_result,
+                        }
+                    )
+
                     if include_accident:
                         steps.append(
                             {
@@ -2189,7 +3264,10 @@ class BpicMotorAdapter:
                         )
 
                     stages.append(self._capture_motorcycle_draft_stage(page, output_dir=output_dir, stage_name="draft_ready"))
+                    wait_for_manual_close = not headless
                 finally:
+                    if wait_for_manual_close:
+                        _wait_for_visible_draft_confirmation()
                     context.close()
             finally:
                 browser.close()
@@ -2240,6 +3318,12 @@ class BpicMotorAdapter:
                     "agreement_no": _locator_selected_text(page, "select[ng-model='proposal.saleInfo.agreementNo']"),
                     "handler_name": _locator_input_value(page, "#handlerName"),
                     "handler_phone": _locator_input_value(page, "input[ng-model='proposal.saleInfo.handlerPhone']"),
+                    "policy_city": _locator_selected_text(page, "#cityCode"),
+                    "policy_county": _locator_selected_text(page, "#countyCode"),
+                    "identify_type": _locator_selected_text(page, "select[ng-model='proposal.saleInfo.identifyType']"),
+                    "identify_detail": _locator_selected_text(page, "select[ng-model='proposal.saleInfo.identifyDetail']"),
+                    "identify_info": _locator_selected_text(page, "select[ng-model='proposal.saleInfo.identifyInfo']"),
+                    "business_attribute": _locator_selected_text(page, "select[ng-model='proposal.saleInfo.businessAttribute']"),
                     "policy_holder_email": _locator_input_value(page, "input[ng-model='proposal.customer.policyHolder.email']"),
                     "policy_holder_relation": _locator_selected_text(page, "select[ng-model='proposal.customer.policyHolder.appliInsuredRelation']"),
                     "policy_holder_citizenship": _locator_selected_text(page, "select[ng-model='proposal.customer.policyHolder.appliCitizenshipBC']"),
@@ -2253,9 +3337,14 @@ class BpicMotorAdapter:
                     "country_nature": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.countryNature']"),
                     "vehicle_color": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.colorCode']"),
                     "tax_payer_name": _locator_input_value(page, "input[ng-model='CI.tax.taxPayerName']"),
+                    "tax_payer_identification_code": _locator_input_value(page, "input[ng-model='CI.tax.taxPayerIdentificationCode']"),
+                    "tax_payer_identify_number": _locator_input_value(page, "input[ng-model='CI.tax.taxPayerIdentifyNumber']"),
+                    "tax_unladen_mass": _locator_input_value(page, "input[ng-model='CI.tax.unladenMass']"),
+                    "vehicle_unladen_mass": _locator_input_value(page, "input[ng-model='proposal.insuredObject.simpleStadarCar.unladenMass']"),
                 }
             )
             key_fields.update(sale_info_snapshot)
+        snapshot["calculation_state"] = _capture_bpic_calculation_state(page)
         return snapshot
 
     def prepare_case(self, case: IssuanceCase) -> PreparationResult:

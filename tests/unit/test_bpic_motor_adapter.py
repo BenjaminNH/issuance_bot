@@ -6,10 +6,16 @@ from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     BpicMotorAdapter,
     _analyze_storage_state_dependencies,
     _build_qr_share_image,
+    _choose_identify_detail_candidate,
     _classify_page_state,
     _handle_shared_account_modal,
     _login_page_state,
+    _matches_bpic_lookup_text,
+    _parse_bpic_lookup_value,
+    _select_bpic_lookup_candidate,
     _share_expiry_label,
+    _sync_bpic_tax_models,
+    _wait_for_visible_draft_confirmation,
 )
 from issuance_bot.domain.enums import CaseStatus
 from issuance_bot.infra.db.models import IssuanceCase
@@ -256,6 +262,125 @@ def test_bpic_login_page_state_detects_login_form_when_qr_hidden() -> None:
             raise AssertionError(selector)
 
     assert _login_page_state(_Page()) == "login_form"
+
+
+def test_wait_for_visible_draft_confirmation_retries_until_y(monkeypatch, capsys) -> None:
+    answers = iter(["", "n", "Y"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+
+    _wait_for_visible_draft_confirmation()
+
+    captured = capsys.readouterr()
+    assert "BPIC 摩托车录单草稿已填写完成" in captured.out
+    assert "当前仍保持浏览器打开。确认无误后请输入 Y。" in captured.out
+
+
+def test_parse_bpic_lookup_value_prefers_code_and_name() -> None:
+    assert _parse_bpic_lookup_value("43100008--湖南郴州中心支公司常规业务一部") == (
+        "43100008",
+        "湖南郴州中心支公司常规业务一部",
+    )
+    assert _parse_bpic_lookup_value("陈永辉") == (None, "陈永辉")
+
+
+def test_matches_bpic_lookup_text_accepts_full_or_name_only() -> None:
+    assert _matches_bpic_lookup_text(
+        "43100008--湖南郴州中心支公司常规业务一部",
+        code="43100008",
+        name="湖南郴州中心支公司常规业务一部",
+    )
+    assert _matches_bpic_lookup_text("陈永辉", code="M430203000391", name="陈永辉")
+    assert _matches_bpic_lookup_text(
+        "43100008--湖南郴州中心支公司常规业务二部",
+        code="43100008",
+        name="湖南郴州中心支公司常规业务二部",
+    )
+
+
+def test_select_bpic_lookup_candidate_prefers_requested_match() -> None:
+    selected = _select_bpic_lookup_candidate(
+        [
+            {"userCode": "143049625", "userName": "王艳"},
+            {"userCode": "143049749", "userName": "陈一男"},
+        ],
+        requested_value="143049749--陈一男",
+        code_key="userCode",
+        name_key="userName",
+        fallback_first=True,
+    )
+
+    assert selected is not None
+    assert selected["userCode"] == "143049749"
+    assert selected["_match_mode"] == "requested"
+
+
+def test_select_bpic_lookup_candidate_can_fallback_to_first_available() -> None:
+    selected = _select_bpic_lookup_candidate(
+        [
+            {"userCode": "143049625", "userName": "王艳"},
+            {"userCode": "143049722", "userName": "王丽忠"},
+        ],
+        requested_value="143049749--陈一男",
+        code_key="userCode",
+        name_key="userName",
+        fallback_first=True,
+    )
+
+    assert selected is not None
+    assert selected["userCode"] == "143049625"
+    assert selected["_match_mode"] == "first_available"
+
+
+def test_choose_identify_detail_candidate_prefers_requested_when_available() -> None:
+    selected = _choose_identify_detail_candidate(
+        [
+            {"detail_code": "00002", "detail_name": "ZYDL", "info_count": 2},
+            {"detail_code": "00010", "detail_name": "GRDL", "info_count": 1},
+        ],
+        preferred_code="00010",
+    )
+
+    assert selected is not None
+    assert selected["detail_code"] == "00010"
+
+
+def test_choose_identify_detail_candidate_falls_back_to_first_nonempty() -> None:
+    selected = _choose_identify_detail_candidate(
+        [
+            {"detail_code": "00002", "detail_name": "ZYDL", "info_count": 2},
+            {"detail_code": "00010", "detail_name": "GRDL", "info_count": 0},
+            {"detail_code": "00007", "detail_name": "JYQT", "info_count": 1},
+        ],
+        preferred_code="00010",
+    )
+
+    assert selected is not None
+    assert selected["detail_code"] == "00002"
+
+
+def test_sync_bpic_tax_models_parses_site_response() -> None:
+    class _Page:
+        def __init__(self) -> None:
+            self.waited_ms: int | None = None
+
+        def evaluate(self, script: str) -> str:
+            assert "tax_unladen_mass" in script
+            return (
+                '{"ok": true, "tax_unladen_mass": "96", "vehicle_unladen_mass": "96", '
+                '"tax_payer_identification_code": "431021197512130023", '
+                '"tax_payer_identify_number": "431021197512130023", '
+                '"invalid_coverage_fields": []}'
+            )
+
+        def wait_for_timeout(self, value: int) -> None:
+            self.waited_ms = value
+
+    result = _sync_bpic_tax_models(_Page())
+
+    assert result["ok"] is True
+    assert result["tax_unladen_mass"] == "96"
+    assert result["vehicle_unladen_mass"] == "96"
+    assert result["tax_payer_identification_code"] == "431021197512130023"
 
 
 def test_bpic_shared_account_modal_clicks_confirm_button() -> None:

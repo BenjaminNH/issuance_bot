@@ -328,7 +328,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     bpic_motorcycle_draft_parser.add_argument(
         "--department",
-        default="43100008--湖南郴州中心支公司常规业务一部",
+        default="43100004--湖南郴州中心支公司直销业务二部",
         help="Department to select in the BPIC basic information section.",
     )
     bpic_motorcycle_draft_parser.add_argument(

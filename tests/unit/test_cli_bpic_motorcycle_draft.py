@@ -81,7 +81,7 @@ def test_cli_bpic_motorcycle_draft_runs_with_defaults(monkeypatch, capsys, tmp_p
     assert context.initialized is True
     assert captured["data_dir"] == Path("var/test-file").resolve()
     assert captured["headless"] is True
-    assert captured["department_name"] == "43100008--湖南郴州中心支公司常规业务一部"
+    assert captured["department_name"] == "43100004--湖南郴州中心支公司直销业务二部"
     assert captured["agent_name"] == "M430203000391--陈永辉"
     assert captured["handler_name"] == "143049749--陈一男"
     assert captured["policy_email"] == "bot@example.com"
