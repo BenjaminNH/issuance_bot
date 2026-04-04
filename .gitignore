@@ -23,6 +23,7 @@ var/
 # Environment / secrets
 .env
 .env.*
+!.env.example
 *.token.json
 client_secret*.json
 
@@ -33,4 +34,3 @@ Desktop.ini
 # AI tooling
 .codex/
 .cursorignore
-

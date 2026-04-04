@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from issuance_bot.infra.settings import AppSettings
+from issuance_bot.infra.settings import AppSettings, load_settings
 
 
 def test_runtime_directories_are_rooted_under_var_by_default() -> None:
@@ -34,3 +34,22 @@ def test_summary_exposes_openrouter_flags() -> None:
     assert summary["llm_model"] == "mimo-v2-pro"
     assert summary["openrouter_base_url"] == "https://openrouter.ai/api/v1"
     assert summary["openrouter_api_key_configured"] is True
+
+
+def test_load_settings_uses_default_dotenv_when_present(tmp_path: Path, monkeypatch) -> None:
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "\n".join(
+            [
+                "ISSUANCE_BOT_TENCENT_SECRET_ID=test-secret-id",
+                "ISSUANCE_BOT_TENCENT_SECRET_KEY=test-secret-key",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    settings = load_settings()
+
+    assert settings.tencent_secret_id == "test-secret-id"
+    assert settings.tencent_secret_key == "test-secret-key"

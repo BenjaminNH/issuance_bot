@@ -164,6 +164,11 @@ class AppSettings(BaseSettings):
 
 
 def load_settings(*, env_file: Path | None = None) -> AppSettings:
-    if env_file is None:
-        return AppSettings()
-    return AppSettings(_env_file=env_file)
+    if env_file is not None:
+        return AppSettings(_env_file=env_file)
+
+    default_env_file = Path(".env").resolve()
+    if default_env_file.exists():
+        return AppSettings(_env_file=default_env_file)
+
+    return AppSettings()
