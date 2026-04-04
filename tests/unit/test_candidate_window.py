@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlmodel import Session
@@ -93,3 +94,68 @@ def test_candidate_window_can_use_custom_keyword_signals(tmp_path: Path) -> None
     assert window is not None
     assert window.has_keyword_signal is True
     assert window.should_use_llm is True
+
+
+def test_candidate_window_selects_oldest_pending_events_first(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        captured_base = datetime(2026, 4, 4, 0, 0, tzinfo=timezone.utc)
+        for idx in range(3):
+            session.add(
+                InboundEvent(
+                    id=f"evt-text-{idx}",
+                    session_id="wechat_desktop:testbot",
+                    captured_at=captured_base + timedelta(minutes=idx),
+                    message_type="text",
+                    text_preview=f"消息{idx}",
+                    fingerprint=f"fp-{idx}",
+                    processed_status=ProcessingStatus.PENDING,
+                    raw_payload={"type": "text", "title": f"消息{idx}", "window_index": idx},
+                )
+            )
+        session.commit()
+
+        window = CandidateWindowBuilder(session).build_for_session(
+            session_id="wechat_desktop:testbot",
+            window_size=2,
+        )
+
+    assert window is not None
+    assert [event.id for event in window.events] == ["evt-text-0", "evt-text-1"]
+
+
+def test_candidate_window_marks_image_only_pending_media_as_waiting_for_ocr(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            InboundEvent(
+                id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                message_type="image",
+                fingerprint="fp-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "image", "title": "图片", "window_index": 0},
+            )
+        )
+        session.add(
+            MediaAsset(
+                id="media-1",
+                event_id="evt-img-1",
+                session_id="wechat_desktop:testbot",
+                file_path="var/channel/downloads/id-card.jpg",
+                media_hash="hash-1",
+                ocr_status=OcrStatus.PENDING,
+                doc_type=None,
+            )
+        )
+        session.commit()
+
+        window = CandidateWindowBuilder(session).build_for_session(
+            session_id="wechat_desktop:testbot",
+            window_size=20,
+        )
+
+    assert window is not None
+    assert window.has_pending_ocr_media is True
+    assert window.should_defer_until_ocr is True
+    assert "awaiting_ocr" in window.trigger_reasons

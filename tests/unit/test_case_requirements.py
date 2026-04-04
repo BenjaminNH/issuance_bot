@@ -45,7 +45,7 @@ def test_case_requirements_marks_ready_and_uses_explicit_chat_amount() -> None:
     builder = CaseRequirementsBuilder()
 
     summary = builder.build(
-        events=[_event("evt-1", "意外险100")],
+        events=[_event("evt-1", "意外险100，电话13812345678")],
         ocr_results=[
             OcrResult(id="ocr-1", media_id="media-1", provider="tencent_ocr", doc_type="id_card", fields_json={}),
             OcrResult(id="ocr-2", media_id="media-2", provider="tencent_ocr", doc_type="vehicle_license", fields_json={}),
@@ -128,8 +128,8 @@ def test_case_requirements_merges_existing_case_materials_and_amount() -> None:
         missing_materials_json=["vehicle_license"],
         accident_insurance_amount=100,
         accident_insurance_amount_source="chat_explicit",
-        extracted_fields_json={"id_card": {"Name": "刘湘林"}},
-        field_sources_json={"material:id_card": "ocr"},
+        extracted_fields_json={"id_card": {"Name": "刘湘林"}, "contact_mobile": "13812345678"},
+        field_sources_json={"material:id_card": "ocr", "contact_mobile": "chat_explicit"},
     )
 
     summary = builder.build(
@@ -153,3 +153,29 @@ def test_case_requirements_merges_existing_case_materials_and_amount() -> None:
     assert summary.missing_materials == []
     assert summary.extracted_fields["id_card"]["Name"] == "刘湘林"
     assert summary.extracted_fields["vehicle_license"]["PlateNo"] == "粤B12345"
+
+
+def test_case_requirements_requires_mobile_for_site_ready() -> None:
+    builder = CaseRequirementsBuilder()
+
+    summary_without_mobile = builder.build(
+        events=[_event("evt-1", "资料齐了")],
+        ocr_results=[
+            OcrResult(id="ocr-1", media_id="media-1", provider="tencent_ocr", doc_type="id_card", fields_json={}),
+            OcrResult(id="ocr-2", media_id="media-2", provider="tencent_ocr", doc_type="vehicle_license", fields_json={}),
+        ],
+    )
+    summary_with_mobile = builder.build(
+        events=[_event("evt-2", "手机号 13900001111")],
+        ocr_results=[
+            OcrResult(id="ocr-3", media_id="media-3", provider="tencent_ocr", doc_type="id_card", fields_json={}),
+            OcrResult(id="ocr-4", media_id="media-4", provider="tencent_ocr", doc_type="vehicle_license", fields_json={}),
+        ],
+    )
+
+    assert summary_without_mobile.material_requirements_ready is True
+    assert summary_without_mobile.required_fields_ready is False
+    assert summary_without_mobile.contact_mobile is None
+    assert summary_with_mobile.material_requirements_ready is True
+    assert summary_with_mobile.required_fields_ready is True
+    assert summary_with_mobile.contact_mobile == "13900001111"

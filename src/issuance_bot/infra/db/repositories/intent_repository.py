@@ -42,7 +42,7 @@ class IntentRepository:
                 InboundEvent.session_id == session_id,
                 InboundEvent.processed_status == ProcessingStatus.PENDING,
             )
-            .order_by(InboundEvent.captured_at.desc())
+            .order_by(InboundEvent.captured_at, InboundEvent.id)
             .limit(limit)
         )
         events = list(self.db_session.exec(statement))
@@ -54,6 +54,15 @@ class IntentRepository:
             )
         )
         return events
+
+    def list_media_assets_for_event_ids(self, event_ids: list[str]) -> dict[str, list[MediaAsset]]:
+        if not event_ids:
+            return {}
+        statement = select(MediaAsset).where(MediaAsset.event_id.in_(event_ids))
+        mapping: dict[str, list[MediaAsset]] = {}
+        for media_asset in self.db_session.exec(statement):
+            mapping.setdefault(str(media_asset.event_id), []).append(media_asset)
+        return mapping
 
     def list_ocr_results_for_event_ids(self, event_ids: list[str]) -> dict[str, list[OcrResult]]:
         if not event_ids:

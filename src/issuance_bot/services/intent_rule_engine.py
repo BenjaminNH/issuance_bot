@@ -12,8 +12,22 @@ from issuance_bot.infra.db.models import InboundEvent, OcrResult
 from issuance_bot.infra.db.repositories import IntentRepository
 from issuance_bot.infra.settings import AppSettings
 from issuance_bot.services.candidate_window import CandidateWindow, CandidateWindowBuilder
-from issuance_bot.services.case_requirements import CaseRequirementsBuilder, CaseRequirementsConfig
+from issuance_bot.services.case_requirements import (
+    CaseRequirementsBuilder,
+    CaseRequirementsConfig,
+    extract_explicit_accident_amount_from_texts,
+)
 from issuance_bot.services.product_line_rules import ProductLineRuleSet, build_product_line_ruleset
+
+OPEN_CASE_NEW_START_KEYWORDS = (
+    "再出一单",
+    "再来一单",
+    "再出",
+    "还有一台",
+    "还有个车",
+    "另一台",
+    "另一个客户",
+)
 
 
 def _stable_id(prefix: str, payload: dict[str, Any]) -> str:
@@ -99,6 +113,31 @@ class IntentRuleEngine:
             "event_ids": event_ids,
         }
         intent_run_id = _stable_id("intent", run_payload)
+        if window.should_defer_until_ocr:
+            self.repository.create_intent_run(
+                intent_run_id=intent_run_id,
+                session_id=session_id,
+                case_id=open_case.id if open_case is not None else None,
+                window_start=window_start,
+                window_end=window_end,
+                trigger_reason="|".join(window.trigger_reasons),
+                result_intent=IntentType.UNKNOWN,
+                execution_status="awaiting_ocr",
+                used_rule_fallback=False,
+                confidence=None,
+                prompt_excerpt=prompt_excerpt,
+                llm_error=None,
+                fallback_preview_json=None,
+            )
+            self.db_session.commit()
+            return {
+                "status": "awaiting_ocr",
+                "session_id": session_id,
+                "intent": IntentType.UNKNOWN.value,
+                "trigger_reasons": window.trigger_reasons,
+                "pending_ocr_media": window.has_pending_ocr_media,
+            }
+
         decision, llm_failure = self._evaluate_window(window)
         if llm_failure is not None and decision is None:
             self.repository.create_intent_run(
@@ -132,16 +171,70 @@ class IntentRuleEngine:
             existing_case=open_case,
         )
         customer_display_name = customer_display_name or case_requirements.customer_display_name
+        open_case_route = "passthrough"
+        if open_case is not None:
+            open_case_route = self._route_open_case_message(
+                window=window,
+                decision=decision,
+                case_requirements=case_requirements,
+                open_case=open_case,
+            )
+            if open_case_route == "confirmation_required":
+                self.repository.create_intent_run(
+                    intent_run_id=intent_run_id,
+                    session_id=session_id,
+                    case_id=open_case.id,
+                    window_start=window_start,
+                    window_end=window_end,
+                    trigger_reason="open_case_confirmation_required",
+                    result_intent=IntentType.UNKNOWN,
+                    execution_status="open_case_confirmation_required",
+                    used_rule_fallback=False,
+                    confidence=decision.confidence,
+                    prompt_excerpt=prompt_excerpt,
+                    llm_error=None,
+                    fallback_preview_json={
+                        "intent": decision.intent.value,
+                        "trigger_reason": decision.trigger_reason,
+                    },
+                )
+                self.db_session.commit()
+                return {
+                    "status": "open_case_confirmation_required",
+                    "session_id": session_id,
+                    "intent": IntentType.UNKNOWN.value,
+                    "trigger_reasons": window.trigger_reasons,
+                    "route": "confirmation_required",
+                    "fallback_preview": {
+                        "intent": decision.intent.value,
+                        "trigger_reason": decision.trigger_reason,
+                    },
+                }
+
+        effective_intent = decision.intent
+        effective_trigger_reason = decision.trigger_reason
+        if open_case_route == "create_new_case" and decision.intent != IntentType.NEW_ISSUANCE_REQUEST:
+            effective_intent = IntentType.NEW_ISSUANCE_REQUEST
+            effective_trigger_reason = "rule_engine:open_case_new_case_start"
+        if open_case_route == "create_new_case":
+            # New-case routing must not inherit old-case fields/materials.
+            case_requirements = self.case_requirements_builder.build(
+                events=window.events,
+                ocr_results=ocr_results,
+                existing_case=None,
+            )
+            customer_display_name = decision.customer_display_name or _extract_customer_name(ocr_results)
+            customer_display_name = customer_display_name or case_requirements.customer_display_name
 
         case_id: str | None = None
-        if decision.intent == IntentType.NEW_ISSUANCE_REQUEST:
+        if effective_intent == IntentType.NEW_ISSUANCE_REQUEST:
             case_payload = {"session_id": session_id, "window_start": window_start.isoformat(), "event_id": event_ids[0]}
             created_case = self.repository.create_issuance_case(
                 case_id=_stable_id("case", case_payload),
                 session_id=session_id,
                 insurance_product_line=case_requirements.insurance_product_line,
                 carrier_code=self.product_line_rules.default_carrier_code,
-                status=CaseStatus.READY_FOR_UNDERWRITING if case_requirements.required_fields_ready else CaseStatus.COLLECTING_MATERIALS,
+                status=self._resolve_case_status(case_requirements=case_requirements),
                 customer_display_name=customer_display_name,
                 intent_confidence=decision.confidence,
                 accident_insurance_amount=case_requirements.accident_insurance_amount,
@@ -154,12 +247,20 @@ class IntentRuleEngine:
                 field_sources_json=case_requirements.field_sources,
             )
             case_id = created_case.id
-        elif decision.intent == IntentType.SUPPLEMENTARY_MATERIAL and open_case is not None:
+        elif effective_intent == IntentType.SUPPLEMENTARY_MATERIAL and open_case is not None:
+            amount_override_replan = (
+                case_requirements.accident_insurance_amount_source == "chat_explicit"
+                and int(case_requirements.accident_insurance_amount) != int(open_case.accident_insurance_amount)
+            )
             self.repository.update_case(
                 open_case,
                 insurance_product_line=case_requirements.insurance_product_line,
                 carrier_code=self.product_line_rules.default_carrier_code,
-                status=CaseStatus.READY_FOR_UNDERWRITING if case_requirements.required_fields_ready else CaseStatus.COLLECTING_MATERIALS,
+                status=self._resolve_case_status(
+                    case_requirements=case_requirements,
+                    existing_status=open_case.status,
+                    force_replan=amount_override_replan,
+                ),
                 intent_confidence=decision.confidence,
                 customer_display_name=customer_display_name,
                 accident_insurance_amount=case_requirements.accident_insurance_amount,
@@ -179,8 +280,8 @@ class IntentRuleEngine:
             case_id=case_id,
             window_start=window_start,
             window_end=window_end,
-            trigger_reason=decision.trigger_reason,
-            result_intent=decision.intent,
+            trigger_reason=effective_trigger_reason,
+            result_intent=effective_intent,
             execution_status="rule_fallback" if llm_failure is not None else "completed",
             used_rule_fallback=llm_failure is not None,
             confidence=decision.confidence,
@@ -193,11 +294,44 @@ class IntentRuleEngine:
         return {
             "status": "processed_with_rule_fallback" if llm_failure is not None else "processed",
             "session_id": session_id,
-            "intent": decision.intent.value,
+            "intent": effective_intent.value,
             "case_id": case_id,
             "processed_event_count": len(event_ids),
             "llm_error": llm_failure["error"] if llm_failure is not None else None,
         }
+
+    def _route_open_case_message(
+        self,
+        *,
+        window: CandidateWindow,
+        decision: IntentDecision,
+        case_requirements: Any,
+        open_case: Any,
+    ) -> str:
+        merged_text = "\n".join(window.text_fragments)
+        explicit_amount_update = (
+            case_requirements.accident_insurance_amount_source == "chat_explicit"
+            and int(case_requirements.accident_insurance_amount) != int(open_case.accident_insurance_amount)
+        )
+        has_supplementary_keyword = any(
+            keyword in merged_text for keyword in self.product_line_rules.supplementary_keywords
+        )
+        has_new_case_signal = any(keyword in merged_text for keyword in OPEN_CASE_NEW_START_KEYWORDS)
+        missing_materials = set(open_case.missing_materials_json or [])
+        received_materials = set(case_requirements.received_materials or [])
+        fills_known_missing_materials = bool(missing_materials & received_materials)
+        has_material_activity = window.has_material_signal or window.has_document_signal
+
+        if has_new_case_signal:
+            return "create_new_case"
+        if explicit_amount_update or has_supplementary_keyword or fills_known_missing_materials:
+            return "update_existing_case"
+        if has_material_activity and decision.intent in {
+            IntentType.SUPPLEMENTARY_MATERIAL,
+            IntentType.NEW_ISSUANCE_REQUEST,
+        }:
+            return "confirmation_required"
+        return "passthrough"
 
     def _evaluate_window(self, window: CandidateWindow) -> tuple[IntentDecision | None, dict[str, object] | None]:
         rule_decision = self._decide_intent(
@@ -241,6 +375,7 @@ class IntentRuleEngine:
     ) -> IntentDecision:
         texts = _collect_texts(events)
         merged_text = "\n".join(texts)
+        explicit_amount = extract_explicit_accident_amount_from_texts(texts)
         has_issuance_keyword = any(keyword in merged_text for keyword in self.product_line_rules.issuance_keywords)
         has_supplementary_keyword = any(
             keyword in merged_text for keyword in self.product_line_rules.supplementary_keywords
@@ -250,6 +385,12 @@ class IntentRuleEngine:
             (result.doc_type or "").lower() in self.product_line_rules.document_signals for result in ocr_results
         )
 
+        if has_open_case and explicit_amount is not None:
+            return IntentDecision(
+                intent=IntentType.SUPPLEMENTARY_MATERIAL,
+                confidence=0.9,
+                trigger_reason="rule_engine:open_case_parameter_update",
+            )
         if has_open_case and (has_media_message or has_doc_signal or has_supplementary_keyword):
             return IntentDecision(
                 intent=IntentType.SUPPLEMENTARY_MATERIAL,
@@ -267,3 +408,18 @@ class IntentRuleEngine:
             confidence=0.8,
             trigger_reason="rule_engine:no_issuance_signal",
         )
+
+    @staticmethod
+    def _resolve_case_status(
+        *,
+        case_requirements: Any,
+        existing_status: CaseStatus | None = None,
+        force_replan: bool = False,
+    ) -> CaseStatus:
+        if case_requirements.required_fields_ready:
+            return CaseStatus.READY_FOR_UNDERWRITING
+        if case_requirements.material_requirements_ready:
+            return CaseStatus.AWAITING_REQUIRED_FIELDS
+        if force_replan and existing_status == CaseStatus.UNDERWRITING_IN_PROGRESS:
+            return CaseStatus.READY_FOR_UNDERWRITING
+        return CaseStatus.COLLECTING_MATERIALS

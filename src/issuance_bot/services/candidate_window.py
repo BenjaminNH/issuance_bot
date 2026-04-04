@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
+from issuance_bot.domain.enums import OcrStatus
+from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, MediaAsset, OcrResult
 from issuance_bot.infra.db.repositories import IntentRepository
 from issuance_bot.services.product_line_rules import DEFAULT_DOCUMENT_SIGNALS, DEFAULT_ISSUANCE_KEYWORDS
 
@@ -13,6 +14,7 @@ class CandidateWindow:
     session_id: str
     events: list[InboundEvent]
     ocr_results_by_event: dict[str, list[OcrResult]]
+    media_assets_by_event: dict[str, list[MediaAsset]]
     open_case: IssuanceCase | None
     text_fragments: list[str]
     recognized_doc_types: list[str]
@@ -20,6 +22,8 @@ class CandidateWindow:
     has_document_signal: bool
     has_material_signal: bool
     has_open_case: bool
+    has_pending_ocr_media: bool
+    should_defer_until_ocr: bool
     should_use_llm: bool
     trigger_reasons: list[str]
 
@@ -53,7 +57,9 @@ class CandidateWindowBuilder:
         if not events:
             return None
 
-        ocr_results_by_event = self.repository.list_ocr_results_for_event_ids([event.id for event in events])
+        event_ids = [event.id for event in events]
+        ocr_results_by_event = self.repository.list_ocr_results_for_event_ids(event_ids)
+        media_assets_by_event = self.repository.list_media_assets_for_event_ids(event_ids)
         open_case = self.repository.find_open_case_for_session(session_id=session_id)
         text_fragments = self._collect_texts(events)
         recognized_doc_types = self._collect_doc_types(ocr_results_by_event)
@@ -63,6 +69,8 @@ class CandidateWindowBuilder:
         has_document_signal = any(doc_type in self.document_signals for doc_type in recognized_doc_types)
         has_material_signal = any(event.message_type.value in {"image", "file"} for event in events)
         has_open_case = open_case is not None
+        has_pending_ocr_media = self._has_pending_ocr_media(media_assets_by_event=media_assets_by_event)
+        should_defer_until_ocr = has_material_signal and not has_keyword_signal and not has_document_signal and has_pending_ocr_media
 
         trigger_reasons: list[str] = []
         if has_keyword_signal:
@@ -73,11 +81,14 @@ class CandidateWindowBuilder:
             trigger_reasons.append("material_signal")
         if has_open_case:
             trigger_reasons.append("open_case")
+        if should_defer_until_ocr:
+            trigger_reasons.append("awaiting_ocr")
 
         return CandidateWindow(
             session_id=session_id,
             events=events,
             ocr_results_by_event=ocr_results_by_event,
+            media_assets_by_event=media_assets_by_event,
             open_case=open_case,
             text_fragments=text_fragments,
             recognized_doc_types=recognized_doc_types,
@@ -85,6 +96,8 @@ class CandidateWindowBuilder:
             has_document_signal=has_document_signal,
             has_material_signal=has_material_signal,
             has_open_case=has_open_case,
+            has_pending_ocr_media=has_pending_ocr_media,
+            should_defer_until_ocr=should_defer_until_ocr,
             should_use_llm=has_keyword_signal or has_document_signal or has_open_case,
             trigger_reasons=trigger_reasons,
         )
@@ -110,3 +123,11 @@ class CandidateWindowBuilder:
                 if doc_type and doc_type not in doc_types:
                     doc_types.append(doc_type)
         return doc_types
+
+    @staticmethod
+    def _has_pending_ocr_media(*, media_assets_by_event: dict[str, list[MediaAsset]]) -> bool:
+        for media_assets in media_assets_by_event.values():
+            for media_asset in media_assets:
+                if media_asset.ocr_status in {OcrStatus.PENDING, OcrStatus.PROCESSING}:
+                    return True
+        return False
