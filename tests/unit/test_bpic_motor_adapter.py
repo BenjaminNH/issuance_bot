@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from playwright.sync_api import Error as PlaywrightError
+
 from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     BpicMotorAdapter,
     _analyze_storage_state_dependencies,
@@ -9,12 +11,23 @@ from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     _choose_identify_detail_candidate,
     _classify_page_state,
     _handle_shared_account_modal,
+    _load_bpic_accident_product_catalog,
     _login_page_state,
     _matches_bpic_lookup_text,
     _parse_bpic_lookup_value,
+    _resolve_bpic_accident_package,
+    _ensure_typeahead_value,
     _select_bpic_lookup_candidate,
+    _select_option_by_label,
+    _select_option_by_label_with_retry,
     _share_expiry_label,
+    _current_selected_option_by_selector,
+    _set_checkbox_state,
     _sync_bpic_tax_models,
+    _capture_bpic_submit_modal_state,
+    _wait_for_bpic_saveall_page,
+    _wait_for_bpic_save_success,
+    _wait_for_select_option_label,
     _wait_for_visible_draft_confirmation,
 )
 from issuance_bot.domain.enums import CaseStatus
@@ -47,6 +60,7 @@ def test_bpic_motor_adapter_builds_from_settings(tmp_path: Path) -> None:
         app_data_dir=tmp_path / "var",
         bpic_browser_profile_dir=tmp_path / "browser-profile",
         bpic_storage_state_path=tmp_path / "state.json",
+        bpic_accident_products_path=tmp_path / "accident-products.json",
         bpic_base_url="https://biz.bpic.com.cn/motor/pspcc/app/#/",
         bpic_bootstrap_url="http://eservice.ciitc.com.cn/ePolicy/download",
         bpic_username="user-001",
@@ -57,6 +71,7 @@ def test_bpic_motor_adapter_builds_from_settings(tmp_path: Path) -> None:
 
     assert adapter.browser_profile_dir == (tmp_path / "browser-profile").resolve()
     assert adapter.storage_state_path == (tmp_path / "state.json").resolve()
+    assert adapter.accident_products_path == (tmp_path / "accident-products.json").resolve()
     assert adapter.base_url == "https://biz.bpic.com.cn/motor/pspcc/app/#/"
     assert adapter.username == "user-001"
     assert adapter.password == "secret-001"
@@ -109,6 +124,102 @@ def test_bpic_motor_adapter_submit_underwriting_returns_not_implemented_after_re
     )
 
     assert result.status == "not_implemented"
+
+
+def test_load_bpic_accident_product_catalog_uses_file_default_amount(tmp_path: Path) -> None:
+    config_path = tmp_path / "accident-products.json"
+    config_path.write_text(
+        """
+        {
+          "default_amount": 300,
+          "packages": [
+            {
+              "amount": 200,
+              "enabled": true,
+              "risk_type": "意外险",
+              "risk_name": "交通工具综合人身意外伤害保险",
+              "product_name": "驾行保障交通工具人身意外伤害保险-湖南摩托车200元",
+              "plan_name": "200元版本",
+              "quantity": 1
+            }
+          ]
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    catalog = _load_bpic_accident_product_catalog(config_path, fallback_default_amount=200)
+
+    assert catalog["default_amount"] == 300
+    assert catalog["packages"][0]["amount"] == 200
+    assert catalog["packages"][0]["product_name"] == "驾行保障交通工具人身意外伤害保险-湖南摩托车200元"
+
+
+def test_load_bpic_accident_product_catalog_falls_back_when_missing(tmp_path: Path) -> None:
+    catalog = _load_bpic_accident_product_catalog(
+        tmp_path / "missing.json",
+        fallback_default_amount=200,
+    )
+
+    assert catalog["default_amount"] == 200
+    assert catalog["packages"] == []
+
+
+def test_resolve_bpic_accident_package_uses_default_amount_when_missing() -> None:
+    catalog = {
+        "default_amount": 200,
+        "packages": [
+            {
+                "amount": 200,
+                "enabled": True,
+                "risk_type": "意外险",
+                "risk_name": "交通工具综合人身意外伤害保险",
+                "product_name": "驾行保障交通工具人身意外伤害保险-湖南摩托车200元",
+                "plan_name": "200元版本",
+                "quantity": 1,
+            }
+        ],
+    }
+
+    resolved = _resolve_bpic_accident_package(catalog, requested_amount=None)
+
+    assert resolved["ok"] is True
+    assert resolved["resolved_amount"] == 200
+    assert resolved["package"]["plan_name"] == "200元版本"
+
+
+def test_resolve_bpic_accident_package_reports_pending_amount() -> None:
+    catalog = {
+        "default_amount": 200,
+        "packages": [
+            {
+                "amount": 200,
+                "enabled": True,
+                "risk_type": "意外险",
+                "risk_name": "交通工具综合人身意外伤害保险",
+                "product_name": "驾行保障交通工具人身意外伤害保险-湖南摩托车200元",
+                "plan_name": "200元版本",
+                "quantity": 1,
+            },
+            {
+                "amount": 300,
+                "enabled": False,
+                "risk_type": "意外险",
+                "risk_name": "",
+                "product_name": "",
+                "plan_name": "",
+                "quantity": 1,
+                "note": "待业务确认",
+            },
+        ],
+    }
+
+    resolved = _resolve_bpic_accident_package(catalog, requested_amount=300)
+
+    assert resolved["ok"] is False
+    assert resolved["resolved_amount"] == 300
+    assert resolved["reason"] == "package_disabled"
+    assert resolved["package"]["note"] == "待业务确认"
 
 
 def test_bpic_motor_adapter_bootstrap_requires_credentials(tmp_path: Path) -> None:
@@ -381,6 +492,582 @@ def test_sync_bpic_tax_models_parses_site_response() -> None:
     assert result["tax_unladen_mass"] == "96"
     assert result["vehicle_unladen_mass"] == "96"
     assert result["tax_payer_identification_code"] == "431021197512130023"
+
+
+def test_set_checkbox_state_falls_back_to_dom_update_when_click_does_not_toggle() -> None:
+    class _Checkbox:
+        def __init__(self) -> None:
+            self.checked = False
+
+        def is_checked(self) -> bool:
+            return self.checked
+
+        def check(self, force: bool = False) -> None:
+            raise PlaywrightError("click did not change state")
+
+        def uncheck(self, force: bool = False) -> None:
+            raise PlaywrightError("click did not change state")
+
+        def evaluate(self, script: str, value: bool) -> dict[str, bool]:
+            assert "el.checked = nextChecked" in script
+            self.checked = bool(value)
+            return {"checked": self.checked}
+
+    class _Locator:
+        def __init__(self, checkbox: _Checkbox) -> None:
+            self._checkbox = checkbox
+
+        def count(self) -> int:
+            return 1
+
+        @property
+        def first(self) -> _Checkbox:
+            return self._checkbox
+
+    class _Page:
+        def __init__(self) -> None:
+            self.checkbox = _Checkbox()
+
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "input[ng-model='products.insureTA']"
+            return _Locator(self.checkbox)
+
+        def wait_for_timeout(self, value: int) -> None:
+            assert value == 800
+
+    page = _Page()
+
+    applied = _set_checkbox_state(page, "input[ng-model='products.insureTA']", checked=True)
+
+    assert applied is True
+    assert page.checkbox.checked is True
+
+
+def test_select_option_by_label_uses_first_matching_control() -> None:
+    class _Option:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def inner_text(self) -> str:
+            return self.text
+
+    class _OptionSet:
+        def __init__(self, options: list[_Option]) -> None:
+            self.options = options
+
+        def count(self) -> int:
+            return len(self.options)
+
+        def nth(self, index: int) -> _Option:
+            return self.options[index]
+
+    class _Select:
+        def __init__(self, options: list[str]) -> None:
+            self.options = [_Option(item) for item in options]
+            self.selected_label: str | None = None
+
+        def locator(self, selector: str) -> _OptionSet:
+            assert selector == "option"
+            return _OptionSet(self.options)
+
+        def select_option(self, *, label: str) -> None:
+            self.selected_label = label
+
+    class _LocatorSet:
+        def __init__(self, controls: list[_Select]) -> None:
+            self.controls = controls
+
+        def count(self) -> int:
+            return len(self.controls)
+
+        @property
+        def first(self) -> _Select:
+            return self.controls[0]
+
+    class _Page:
+        def __init__(self) -> None:
+            self.controls = [
+                _Select(["请选择", "意外险"]),
+                _Select(["请选择", "其他险种"]),
+            ]
+            self.waited_ms: int | None = None
+
+        def locator(self, selector: str) -> _LocatorSet:
+            assert selector == "select[ng-model='product.classCode']"
+            return _LocatorSet(self.controls)
+
+        def wait_for_timeout(self, value: int) -> None:
+            self.waited_ms = value
+
+    page = _Page()
+
+    applied = _select_option_by_label(page, "select[ng-model='product.classCode']", "意外险")
+
+    assert applied is True
+    assert page.controls[0].selected_label == "意外险"
+    assert page.controls[1].selected_label is None
+    assert page.waited_ms == 1800
+
+
+def test_current_selected_option_by_selector_reads_first_matching_control() -> None:
+    class _SelectedOption:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def inner_text(self) -> str:
+            return self.text
+
+    class _SelectedOptionSet:
+        def __init__(self, options: list[_SelectedOption]) -> None:
+            self.options = options
+
+        def count(self) -> int:
+            return len(self.options)
+
+        @property
+        def first(self) -> _SelectedOption:
+            return self.options[0]
+
+    class _Select:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def locator(self, selector: str) -> _SelectedOptionSet:
+            assert selector == "option:checked"
+            return _SelectedOptionSet([_SelectedOption(self.text)])
+
+    class _LocatorSet:
+        def __init__(self, controls: list[_Select]) -> None:
+            self.controls = controls
+
+        def count(self) -> int:
+            return len(self.controls)
+
+        @property
+        def first(self) -> _Select:
+            return self.controls[0]
+
+    class _Page:
+        def locator(self, selector: str) -> _LocatorSet:
+            assert selector == "select[ng-model='product.comboCode']"
+            return _LocatorSet([_Select("200元版本"), _Select("300元版本")])
+
+    selected = _current_selected_option_by_selector(page=_Page(), selector="select[ng-model='product.comboCode']")
+
+    assert selected == "200元版本"
+
+
+def test_select_option_by_label_with_retry_clicks_before_reading_options() -> None:
+    class _Option:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def inner_text(self) -> str:
+            return self.text
+
+    class _OptionSet:
+        def __init__(self, select: "_Select") -> None:
+            self.select = select
+
+        def count(self) -> int:
+            return len(self.select.current_options)
+
+        def nth(self, index: int) -> _Option:
+            return _Option(self.select.current_options[index])
+
+    class _Select:
+        def __init__(self) -> None:
+            self.clicked = False
+            self.selected_label: str | None = None
+
+        @property
+        def current_options(self) -> list[str]:
+            return ["请选择", "意外险"] if self.clicked else ["请选择"]
+
+        def click(self, force: bool = False) -> None:
+            self.clicked = True
+
+        def locator(self, selector: str) -> _OptionSet:
+            assert selector == "option"
+            return _OptionSet(self)
+
+        def select_option(self, *, label: str) -> None:
+            self.selected_label = label
+
+    class _LocatorSet:
+        def __init__(self, control: _Select) -> None:
+            self.control = control
+
+        def count(self) -> int:
+            return 1
+
+        @property
+        def first(self) -> _Select:
+            return self.control
+
+    class _Page:
+        def __init__(self) -> None:
+            self.control = _Select()
+            self.wait_calls: list[int] = []
+
+        def locator(self, selector: str) -> _LocatorSet:
+            assert selector == "select[ng-model='product.classCode']"
+            return _LocatorSet(self.control)
+
+        def wait_for_timeout(self, value: int) -> None:
+            self.wait_calls.append(value)
+
+    page = _Page()
+
+    result = _select_option_by_label_with_retry(page, "select[ng-model='product.classCode']", "意外险")
+
+    assert result["ok"] is True
+    assert page.control.selected_label == "意外险"
+    assert page.wait_calls == [900, 900]
+
+
+def test_select_option_by_label_with_retry_matches_labels_ignoring_quotes() -> None:
+    class _Option:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def inner_text(self) -> str:
+            return self.text
+
+    class _OptionSet:
+        def __init__(self, options: list[str]) -> None:
+            self.options = [_Option(item) for item in options]
+
+        def count(self) -> int:
+            return len(self.options)
+
+        def nth(self, index: int) -> _Option:
+            return self.options[index]
+
+    class _Select:
+        def __init__(self) -> None:
+            self.selected_label: str | None = None
+
+        def click(self, force: bool = False) -> None:
+            return None
+
+        def locator(self, selector: str) -> _OptionSet:
+            assert selector == "option"
+            return _OptionSet(
+                [
+                    "请选择",
+                    "“驾行保障”交通工具人身意外伤害保险-湖南摩托车200元",
+                ]
+            )
+
+        def select_option(self, *, label: str) -> None:
+            self.selected_label = label
+
+    class _LocatorSet:
+        def __init__(self, control: _Select) -> None:
+            self.control = control
+
+        def count(self) -> int:
+            return 1
+
+        @property
+        def first(self) -> _Select:
+            return self.control
+
+    class _Page:
+        def __init__(self) -> None:
+            self.control = _Select()
+
+        def locator(self, selector: str) -> _LocatorSet:
+            assert selector == "select[ng-model='product.productKey']"
+            return _LocatorSet(self.control)
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+    page = _Page()
+
+    result = _select_option_by_label_with_retry(
+        page,
+        "select[ng-model='product.productKey']",
+        "驾行保障交通工具人身意外伤害保险-湖南摩托车200元",
+    )
+
+    assert result["ok"] is True
+    assert result["matched_option"] == "“驾行保障”交通工具人身意外伤害保险-湖南摩托车200元"
+    assert page.control.selected_label == "“驾行保障”交通工具人身意外伤害保险-湖南摩托车200元"
+
+
+def test_ensure_typeahead_value_skips_when_current_value_already_matches() -> None:
+    class _Input:
+        def input_value(self) -> str:
+            return "湖南省"
+
+        def get_attribute(self, name: str) -> str | None:
+            assert name == "value"
+            return "湖南省"
+
+    class _Locator:
+        def count(self) -> int:
+            return 1
+
+        @property
+        def first(self) -> _Input:
+            return _Input()
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "input[ng-model='proposal.customer.policyHolder.address1Name']"
+            return _Locator()
+
+    page = _Page()
+
+    result = _ensure_typeahead_value(
+        page,
+        input_selector="input[ng-model='proposal.customer.policyHolder.address1Name']",
+        value="湖南省",
+    )
+
+    assert result["ok"] is True
+    assert result["reason"] == "already_selected"
+    assert result["selected"] == "湖南省"
+
+
+def test_wait_for_bpic_save_success_prefers_dialog_message() -> None:
+    class _Body:
+        def inner_text(self, timeout: int | None = None) -> str:
+            return ""
+
+    class _Page:
+        def locator(self, selector: str) -> _Body:
+            assert selector == "body"
+            return _Body()
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+    result = _wait_for_bpic_save_success(
+        page=_Page(),
+        dialogs=[{"type": "alert", "message": "暂存成功"}],
+        dialog_start_index=0,
+        timeout_ms=1000,
+    )
+
+    assert result["ok"] is True
+    assert result["reason"] == "dialog_success"
+    assert "暂存成功" in result["message"]
+
+
+def test_wait_for_bpic_save_success_accepts_saveall_result_page() -> None:
+    class _Body:
+        def inner_text(self, timeout: int | None = None) -> str:
+            return "存储结果 非车信息暂存成功"
+
+    class _Page:
+        def locator(self, selector: str) -> _Body:
+            assert selector == "body"
+            return _Body()
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+    result = _wait_for_bpic_save_success(
+        page=_Page(),
+        dialogs=[],
+        dialog_start_index=0,
+        timeout_ms=1000,
+    )
+
+    assert result["ok"] is True
+    assert result["reason"] == "saveall_result_success"
+    assert result["message"] == "非车信息暂存成功"
+
+
+def test_capture_bpic_submit_modal_state_reads_success_modal() -> None:
+    class _Page:
+        def evaluate(self, script: str) -> str:
+            assert "submit_display_mode" in script
+            return (
+                '{"submit_flag":"save","submit_display_mode":"SUCCESS",'
+                '"order_no":"T202604050001","confirm_button_visible":true,'
+                '"body_has_order_label":true,"body_has_success_label":true}'
+            )
+
+    result = _capture_bpic_submit_modal_state(_Page())
+
+    assert result["submit_flag"] == "save"
+    assert result["submit_display_mode"] == "SUCCESS"
+    assert result["order_no"] == "T202604050001"
+
+
+def test_wait_for_bpic_save_success_accepts_submit_modal_success() -> None:
+    class _Body:
+        def inner_text(self, timeout: int | None = None) -> str:
+            return ""
+
+    class _Page:
+        def locator(self, selector: str) -> _Body:
+            assert selector == "body"
+            return _Body()
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+        def evaluate(self, script: str) -> str:
+            assert "submit_display_mode" in script
+            return (
+                '{"submit_flag":"save","submit_display_mode":"SUCCESS",'
+                '"order_no":"T202604050001","confirm_button_visible":true,'
+                '"body_has_order_label":true,"body_has_success_label":true}'
+            )
+
+    result = _wait_for_bpic_save_success(
+        page=_Page(),
+        dialogs=[],
+        dialog_start_index=0,
+        timeout_ms=1000,
+    )
+
+    assert result["ok"] is True
+    assert result["reason"] == "submit_modal_success"
+    assert result["modal_state"]["order_no"] == "T202604050001"
+
+
+def test_wait_for_bpic_save_success_accepts_order_number_modal_without_scope_flags() -> None:
+    class _Body:
+        def inner_text(self, timeout: int | None = None) -> str:
+            return ""
+
+    class _Page:
+        def locator(self, selector: str) -> _Body:
+            assert selector == "body"
+            return _Body()
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+        def evaluate(self, script: str) -> str:
+            assert "submit_display_mode" in script
+            return (
+                '{"submit_flag":"","submit_display_mode":"",'
+                '"order_no":"O431003302026015308","confirm_button_visible":true,'
+                '"body_has_order_label":true,"body_has_success_label":true}'
+            )
+
+    result = _wait_for_bpic_save_success(
+        page=_Page(),
+        dialogs=[],
+        dialog_start_index=0,
+        timeout_ms=1000,
+    )
+
+    assert result["ok"] is True
+    assert result["reason"] == "submit_modal_order_success"
+    assert result["modal_state"]["order_no"] == "O431003302026015308"
+
+
+def test_wait_for_bpic_saveall_page_detects_ready_form() -> None:
+    class _Node:
+        def __init__(self, *, attr_value: str | None = None) -> None:
+            self.attr_value = attr_value
+
+        def wait_for(self, *, state: str, timeout: int) -> None:
+            assert state == "visible"
+            assert timeout == 12000
+
+        def get_attribute(self, name: str) -> str | None:
+            assert name == "action"
+            return self.attr_value
+
+    class _Locator:
+        def __init__(self, *, count: int, node: _Node | None = None) -> None:
+            self._count = count
+            self._node = node or _Node()
+
+        def count(self) -> int:
+            return self._count
+
+        @property
+        def first(self) -> _Node:
+            return self._node
+
+    class _Page:
+        url = "https://esales.bpic.com.cn/viewserver/saveAll"
+
+        def wait_for_load_state(self, state: str, timeout: int) -> None:
+            assert state == "domcontentloaded"
+            assert timeout == 12000
+
+        def locator(self, selector: str) -> _Locator:
+            if selector == "form[name='frm']":
+                return _Locator(count=1, node=_Node(attr_value="//esales.bpic.com.cn/dataplatform/saveAllOrder/abc"))
+            if selector in {"#subb", "#addrprovince"}:
+                return _Locator(count=1)
+            raise AssertionError(selector)
+
+        def wait_for_timeout(self, value: int) -> None:
+            assert value == 1200
+
+        def title(self) -> str:
+            return "填写信息页"
+
+    result = _wait_for_bpic_saveall_page(_Page())
+
+    assert result["ok"] is True
+    assert result["reason"] == "saveall_page_ready"
+    assert result["form_action"] == "//esales.bpic.com.cn/dataplatform/saveAllOrder/abc"
+
+
+def test_wait_for_select_option_label_detects_target() -> None:
+    class _Option:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def inner_text(self) -> str:
+            return self.text
+
+    class _OptionSet:
+        def __init__(self, texts: list[str]) -> None:
+            self.texts = texts
+
+        def count(self) -> int:
+            return len(self.texts)
+
+        def nth(self, index: int) -> _Option:
+            return _Option(self.texts[index])
+
+    class _Control:
+        def __init__(self, texts: list[str]) -> None:
+            self.texts = texts
+
+        def locator(self, selector: str) -> _OptionSet:
+            assert selector == "option"
+            return _OptionSet(self.texts)
+
+    class _Locator:
+        def __init__(self, texts: list[str]) -> None:
+            self.texts = texts
+
+        def count(self) -> int:
+            return 1
+
+        @property
+        def first(self) -> _Control:
+            return _Control(self.texts)
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "#addrcity"
+            return _Locator(["请选择", "长沙市", "郴州市"])
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+    result = _wait_for_select_option_label(_Page(), "#addrcity", "郴州市", timeout_ms=1000, poll_ms=100)
+
+    assert result["ok"] is True
+    assert result["reason"] == "option_available"
+    assert "郴州市" in result["options"]
 
 
 def test_bpic_shared_account_modal_clicks_confirm_button() -> None:

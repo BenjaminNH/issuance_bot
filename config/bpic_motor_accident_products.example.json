@@ -1,0 +1,25 @@
+{
+  "default_amount": 200,
+  "packages": [
+    {
+      "amount": 200,
+      "enabled": true,
+      "risk_type": "意外险",
+      "risk_name": "交通工具综合人身意外伤害保险",
+      "product_name": "驾行保障交通工具人身意外伤害保险-湖南摩托车200元",
+      "plan_name": "200元版本",
+      "quantity": 1,
+      "note": "示例配置：当前已验证可自动选择的 200 元版本。"
+    },
+    {
+      "amount": 300,
+      "enabled": false,
+      "risk_type": "意外险",
+      "risk_name": "",
+      "product_name": "",
+      "plan_name": "",
+      "quantity": 1,
+      "note": "示例占位：待业务确认网站上的险种、产品名称和方案后再启用。"
+    }
+  ]
+}

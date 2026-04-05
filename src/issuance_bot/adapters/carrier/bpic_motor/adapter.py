@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, Playwright, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from issuance_bot.adapters.carrier import (
     LoginBootstrapResult,
@@ -47,6 +48,7 @@ BPIC_FIELD_CATALOG_SCENARIOS = (
     "motorcycle_personal_agent",
 )
 BPIC_MOTORCYCLE_TEST_DEFAULTS = {
+    "policy_province": "湖南省",
     "department_name": "43100004--湖南郴州中心支公司直销业务二部",
     "agent_name": "M430203000391--陈永辉",
     "handler_name": "143049749--陈一男",
@@ -54,6 +56,107 @@ BPIC_MOTORCYCLE_TEST_DEFAULTS = {
     "policy_city": "郴州市",
     "policy_county": "北湖区",
 }
+
+
+def _normalized_text(value: str | None) -> str:
+    return " ".join(str(value or "").split()).strip()
+
+
+def _choice_match_key(value: str | None) -> str:
+    normalized = _normalized_text(value)
+    return "".join(ch for ch in normalized if ch not in "\"'“”‘’")
+
+
+def _to_positive_int(value: Any, *, default: int | None = None) -> int | None:
+    try:
+        resolved = int(value)
+    except (TypeError, ValueError):
+        return default
+    if resolved <= 0:
+        return default
+    return resolved
+
+
+def _load_bpic_accident_product_catalog(path: Path, *, fallback_default_amount: int) -> dict[str, Any]:
+    fallback_amount = _to_positive_int(fallback_default_amount, default=200) or 200
+    catalog: dict[str, Any] = {
+        "default_amount": fallback_amount,
+        "packages": [],
+        "source_path": str(path),
+        "loaded": False,
+    }
+    if not path.exists():
+        return catalog
+
+    try:
+        raw_payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return catalog
+    if not isinstance(raw_payload, dict):
+        return catalog
+
+    default_amount = _to_positive_int(raw_payload.get("default_amount"), default=fallback_amount) or fallback_amount
+    packages: list[dict[str, Any]] = []
+    for item in raw_payload.get("packages", []):
+        if not isinstance(item, dict):
+            continue
+        amount = _to_positive_int(item.get("amount"))
+        if amount is None:
+            continue
+        packages.append(
+            {
+                "amount": amount,
+                "enabled": bool(item.get("enabled", True)),
+                "risk_type": str(item.get("risk_type") or "").strip(),
+                "risk_name": str(item.get("risk_name") or "").strip(),
+                "product_name": str(item.get("product_name") or "").strip(),
+                "plan_name": str(item.get("plan_name") or "").strip(),
+                "quantity": _to_positive_int(item.get("quantity"), default=1) or 1,
+                "note": str(item.get("note") or "").strip(),
+                "effective_from": str(item.get("effective_from") or "").strip(),
+            }
+        )
+    packages.sort(key=lambda item: int(item.get("amount") or 0))
+    catalog.update(
+        {
+            "default_amount": default_amount,
+            "packages": packages,
+            "loaded": True,
+        }
+    )
+    return catalog
+
+
+def _resolve_bpic_accident_package(catalog: dict[str, Any], *, requested_amount: int | None) -> dict[str, Any]:
+    default_amount = _to_positive_int(catalog.get("default_amount"), default=200) or 200
+    resolved_amount = _to_positive_int(requested_amount, default=default_amount) or default_amount
+    packages = catalog.get("packages")
+    normalized_packages = [item for item in packages if isinstance(item, dict)] if isinstance(packages, list) else []
+    matched = next((item for item in normalized_packages if int(item.get("amount") or 0) == resolved_amount), None)
+    available_amounts = [int(item.get("amount") or 0) for item in normalized_packages if int(item.get("amount") or 0) > 0]
+    if matched is None:
+        return {
+            "ok": False,
+            "reason": "package_not_found",
+            "resolved_amount": resolved_amount,
+            "package": None,
+            "available_amounts": available_amounts,
+        }
+    if not bool(matched.get("enabled")):
+        return {
+            "ok": False,
+            "reason": "package_disabled",
+            "resolved_amount": resolved_amount,
+            "package": matched,
+            "available_amounts": available_amounts,
+        }
+    return {
+        "ok": True,
+        "reason": "resolved",
+        "resolved_amount": resolved_amount,
+        "package": matched,
+        "available_amounts": available_amounts,
+    }
 
 
 def _page_text_sample(page: Page, *, limit: int = 4000) -> str:
@@ -147,6 +250,22 @@ def _wait_for_visible_draft_confirmation() -> None:
         print("当前仍保持浏览器打开。确认无误后请输入 Y。")
 
 
+def _attach_dialog_collector(page: Page, dialogs: list[dict[str, Any]]) -> None:
+    page.on(
+        "dialog",
+        lambda dialog: (
+            dialogs.append(
+                {
+                    "type": dialog.type,
+                    "message": dialog.message,
+                    "page_url": page.url,
+                }
+            ),
+            dialog.dismiss(),
+        ),
+    )
+
+
 def _classify_page_state(
     *,
     title: str,
@@ -234,10 +353,23 @@ def _select_option_by_label(page: Page, selector: str, label: str, *, wait_ms: i
     locator = page.locator(selector)
     if locator.count() <= 0:
         return False
-    options = _option_texts(page, f"{selector} option")
+    control = locator.first
+    try:
+        options_locator = control.locator("option")
+        option_count = options_locator.count()
+    except PlaywrightError:
+        return False
+    options: list[str] = []
+    for index in range(option_count):
+        try:
+            value = options_locator.nth(index).inner_text().strip()
+        except PlaywrightError:
+            continue
+        if value:
+            options.append(value)
     if label not in options:
         return False
-    locator.select_option(label=label)
+    control.select_option(label=label)
     page.wait_for_timeout(wait_ms)
     return True
 
@@ -247,7 +379,8 @@ def _select_first_nonempty_option(page: Page, selector: str, *, wait_ms: int = 1
     if locator.count() <= 0:
         return None
     try:
-        options = locator.first.locator("option")
+        control = locator.first
+        options = control.locator("option")
         option_count = options.count()
     except PlaywrightError:
         return None
@@ -258,10 +391,230 @@ def _select_first_nonempty_option(page: Page, selector: str, *, wait_ms: int = 1
             continue
         if not text or text.startswith("?"):
             continue
-        locator.select_option(index=index)
+        control.select_option(index=index)
         page.wait_for_timeout(wait_ms)
         return text
     return None
+
+
+def _current_selected_option_by_selector(page: Page, selector: str) -> str | None:
+    locator = page.locator(selector)
+    if locator.count() <= 0:
+        return None
+    return _selected_option_text(locator.first)
+
+
+def _select_option_by_label_with_retry(
+    page: Page,
+    selector: str,
+    label: str,
+    *,
+    attempts: int = 4,
+    wait_ms: int = 900,
+) -> dict[str, Any]:
+    locator = page.locator(selector)
+    if locator.count() <= 0:
+        return {"ok": False, "reason": "control_not_found", "options": []}
+    control = locator.first
+    target_key = _choice_match_key(label)
+    last_options: list[str] = []
+    for _ in range(max(attempts, 1)):
+        try:
+            control.click(force=True)
+        except PlaywrightError:
+            pass
+        page.wait_for_timeout(wait_ms)
+        try:
+            options_locator = control.locator("option")
+            option_count = options_locator.count()
+        except PlaywrightError:
+            option_count = 0
+        options: list[str] = []
+        for index in range(option_count):
+            try:
+                value = options_locator.nth(index).inner_text().strip()
+            except PlaywrightError:
+                continue
+            if value:
+                options.append(value)
+        last_options = options
+        matched_option = next((option for option in options if _choice_match_key(option) == target_key), None)
+        if matched_option is None:
+            continue
+        try:
+            control.select_option(label=matched_option)
+        except PlaywrightError as exc:
+            return {"ok": False, "reason": "select_failed", "detail": str(exc), "options": options}
+        page.wait_for_timeout(wait_ms)
+        return {"ok": True, "reason": "selected", "options": options, "matched_option": matched_option}
+    return {"ok": False, "reason": "option_not_found", "options": last_options}
+
+
+def _apply_accident_product_selection_by_scope(
+    page: Page,
+    *,
+    risk_type: str,
+    risk_name: str,
+    product_name: str,
+    plan_name: str,
+    quantity: str,
+) -> dict[str, Any]:
+    try:
+        result = page.evaluate(
+            """
+            (args) => {
+              const finish = (payload) => JSON.stringify(payload);
+              const riskType = args && args.riskType ? args.riskType : '';
+              const riskName = args && args.riskName ? args.riskName : '';
+              const productName = args && args.productName ? args.productName : '';
+              const planName = args && args.planName ? args.planName : '';
+              const quantity = args && args.quantity ? args.quantity : '';
+              const normalize = (value) => String(value ?? '').replace(/\\s+/g, ' ').trim();
+              try {
+                if (!window.angular) {
+                  return finish({ ok: false, reason: 'missing_angular' });
+                }
+                const selectEl = document.querySelector("select[ng-model='product.classCode']");
+                if (!selectEl) {
+                  return finish({ ok: false, reason: 'product_row_not_found' });
+                }
+                const rowScope = window.angular.element(selectEl).scope();
+                const injector = window.angular.element(document.body).injector();
+                const root = injector ? injector.get('$rootScope') : null;
+                if (!rowScope || !rowScope.product) {
+                  return finish({ ok: false, reason: 'product_scope_not_found' });
+                }
+                const product = rowScope.product;
+                const afterChange = () => {
+                  if (typeof rowScope.cleanAllTarget === 'function') {
+                    rowScope.cleanAllTarget('querySequenceNo');
+                  }
+                  if (typeof rowScope.clearTAUUID === 'function') {
+                    rowScope.clearTAUUID();
+                  }
+                  if (root && !root.$$phase) {
+                    root.$apply();
+                  }
+                };
+                const matchInList = (items, predicate, text) => {
+                  const target = normalize(text);
+                  if (!Array.isArray(items) || !target) {
+                    return null;
+                  }
+                  return items.find((item) => predicate(item).some((candidate) => normalize(candidate) === target)) || null;
+                };
+                const available = {
+                  class_codes: [],
+                  risk_codes: [],
+                  product_keys: [],
+                  combos: [],
+                  perunit_list: [],
+                };
+                const applied = {};
+
+                if (typeof rowScope.filterClassCode === 'function') {
+                  rowScope.filterClassCode(product.num);
+                  afterChange();
+                }
+                available.class_codes = Array.isArray(product.classCodes)
+                  ? product.classCodes.map((item) => item.className || item.classCode || '')
+                  : [];
+                const classMatch = matchInList(product.classCodes, (item) => [item.className, item.classCode], riskType);
+                if (!classMatch) {
+                  return finish({ ok: false, reason: 'class_code_not_found', available, applied });
+                }
+                product.classCode = classMatch.classCode;
+                applied.class_code = classMatch.className || classMatch.classCode || '';
+                if (typeof rowScope.changeClassCode === 'function') {
+                  rowScope.changeClassCode(product.classCode, product.num);
+                }
+                afterChange();
+
+                available.risk_codes = Array.isArray(product.riskCodes)
+                  ? product.riskCodes.map((item) => item.riskName || item.riskCode || '')
+                  : [];
+                const riskMatch = matchInList(product.riskCodes, (item) => [item.riskName, item.riskCode], riskName);
+                if (!riskMatch) {
+                  return finish({ ok: false, reason: 'risk_code_not_found', available, applied });
+                }
+                product.riskCode = riskMatch.riskCode;
+                applied.risk_code = riskMatch.riskName || riskMatch.riskCode || '';
+                if (typeof rowScope.changeProductsRiskCode === 'function') {
+                  rowScope.changeProductsRiskCode(product.riskCode, product.num);
+                }
+                afterChange();
+
+                available.product_keys = Array.isArray(product.productKeysTemp)
+                  ? product.productKeysTemp.map((item) => item.productCName || item.productKey || '')
+                  : [];
+                const productMatch = matchInList(product.productKeysTemp, (item) => [item.productCName, item.productKey], productName);
+                if (!productMatch) {
+                  return finish({ ok: false, reason: 'product_key_not_found', available, applied });
+                }
+                product.productKey = productMatch.productKey;
+                applied.product_key = productMatch.productCName || productMatch.productKey || '';
+                if (typeof rowScope.changeProduct === 'function') {
+                  rowScope.changeProduct(product.productKey, product.num);
+                }
+                afterChange();
+
+                available.combos = Array.isArray(product.combos)
+                  ? product.combos.map((item) => item.comboName || item.comboCode || '')
+                  : [];
+                const comboMatch = matchInList(product.combos, (item) => [item.comboName, item.comboCode], planName);
+                if (!comboMatch) {
+                  return finish({ ok: false, reason: 'combo_not_found', available, applied });
+                }
+                product.comboCode = comboMatch.comboCode;
+                applied.combo_code = comboMatch.comboName || comboMatch.comboCode || '';
+                if (typeof rowScope.changeCombo === 'function') {
+                  rowScope.changeCombo(product.comboCode, product.num);
+                }
+                afterChange();
+
+                available.perunit_list = Array.isArray(product.perunitList)
+                  ? product.perunitList.map((item) => String(item))
+                  : [];
+                const quantityMatch = Array.isArray(product.perunitList)
+                  ? product.perunitList.find((item) => normalize(item) === normalize(quantity))
+                  : null;
+                if (quantityMatch === undefined || quantityMatch === null) {
+                  return finish({ ok: false, reason: 'perunit_not_found', available, applied });
+                }
+                product.perunit = quantityMatch;
+                applied.perunit = String(quantityMatch);
+                if (typeof rowScope.changePerunit === 'function') {
+                  rowScope.changePerunit(product.perunit);
+                }
+                afterChange();
+
+                return finish({ ok: true, available, applied });
+              } catch (error) {
+                return finish({
+                  ok: false,
+                  reason: 'script_error',
+                  detail: String(error && error.message ? error.message : error),
+                });
+              }
+            }
+            """,
+            {
+                "riskType": risk_type,
+                "riskName": risk_name,
+                "productName": product_name,
+                "planName": plan_name,
+                "quantity": quantity,
+            },
+        )
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "scope_apply_failed", "detail": str(exc)}
+    if isinstance(result, str):
+        try:
+            payload = json.loads(result)
+        except json.JSONDecodeError:
+            return {"ok": False, "reason": "invalid_scope_result", "detail": result}
+        return payload if isinstance(payload, dict) else {"ok": False, "reason": "invalid_scope_result", "detail": payload}
+    return result if isinstance(result, dict) else {"ok": False, "reason": "invalid_scope_result"}
 
 
 def _set_checkbox_state(page: Page, selector: str, *, checked: bool, wait_ms: int = 800) -> bool:
@@ -274,10 +627,67 @@ def _set_checkbox_state(page: Page, selector: str, *, checked: bool, wait_ms: in
         return False
     if current == checked:
         return True
-    if checked:
-        locator.first.check(force=True)
-    else:
-        locator.first.uncheck(force=True)
+    try:
+        if checked:
+            locator.first.check(force=True)
+        else:
+            locator.first.uncheck(force=True)
+    except PlaywrightError:
+        try:
+            result = locator.first.evaluate(
+                """
+                (el, nextChecked) => {
+                  el.checked = nextChecked;
+                  const modelPath = el.getAttribute('ng-model') || '';
+                  if (window.angular) {
+                    const ngElement = window.angular.element(el);
+                    const scope = ngElement.scope() || ngElement.isolateScope();
+                    const injector = window.angular.element(document.body).injector();
+                    const root = injector ? injector.get('$rootScope') : null;
+                    const assignModelValue = (targetScope) => {
+                      if (!targetScope || !modelPath) return;
+                      const segments = modelPath.split('.');
+                      let cursor = targetScope;
+                      for (let index = 0; index < segments.length - 1; index += 1) {
+                        const segment = segments[index];
+                        if (cursor && typeof cursor === 'object' && segment in cursor) {
+                          cursor = cursor[segment];
+                        } else {
+                          cursor = null;
+                          break;
+                        }
+                      }
+                      if (cursor && typeof cursor === 'object') {
+                        cursor[segments[segments.length - 1]] = nextChecked;
+                      }
+                    };
+                    assignModelValue(scope);
+                    if (scope && modelPath === 'products.insureTA') {
+                      if (typeof scope.showProductList === 'function') {
+                        scope.showProductList();
+                      }
+                      if (typeof scope.cleanAllTarget === 'function') {
+                        scope.cleanAllTarget('querySequenceNo');
+                      }
+                      if (typeof scope.clearTAUUID === 'function') {
+                        scope.clearTAUUID();
+                      }
+                    }
+                    if (root && !root.$$phase) {
+                      root.$apply();
+                    }
+                  }
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                  return { checked: !!el.checked };
+                }
+                """,
+                checked,
+            )
+            if not isinstance(result, dict) or bool(result.get("checked")) != checked:
+                return False
+        except PlaywrightError:
+            return False
     page.wait_for_timeout(wait_ms)
     return True
 
@@ -514,6 +924,282 @@ def _select_typeahead_value(
         "ok": True,
         "selected": _locator_input_value(page, input_selector),
         "suggestion_text": suggestion_text,
+    }
+
+
+def _ensure_typeahead_value(
+    page: Page,
+    *,
+    input_selector: str,
+    value: str,
+    wait_ms: int = 1800,
+    remove_readonly: bool = False,
+) -> dict[str, Any]:
+    expected = str(value or "").strip()
+    if not expected:
+        return {"ok": False, "reason": "empty_value"}
+    current = _locator_input_value(page, input_selector)
+    if _choice_match_key(current) == _choice_match_key(expected) and str(current or "").strip():
+        return {
+            "ok": True,
+            "reason": "already_selected",
+            "selected": current,
+            "suggestion_text": None,
+        }
+    result = _select_typeahead_value(
+        page,
+        input_selector=input_selector,
+        value=expected,
+        wait_ms=wait_ms,
+        remove_readonly=remove_readonly,
+    )
+    selected = _locator_input_value(page, input_selector)
+    if _choice_match_key(selected) == _choice_match_key(expected):
+        result["ok"] = True
+        result["selected"] = selected
+        return result
+    result["ok"] = False
+    result["selected"] = selected
+    result["reason"] = "value_mismatch_after_select"
+    return result
+
+
+def _wait_for_bpic_save_page(page: Page, *, timeout_ms: int = 12000) -> dict[str, Any]:
+    save_button = page.locator("button[ng-click='save()']")
+    try:
+        if save_button.count() <= 0:
+            return {"ok": False, "reason": "save_button_not_found"}
+        save_button.first.wait_for(state="visible", timeout=timeout_ms)
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "save_page_not_ready", "detail": str(exc)}
+    page.wait_for_timeout(1200)
+    return {
+        "ok": True,
+        "reason": "save_page_ready",
+        "title": page.title(),
+        "page_url": page.url,
+    }
+
+
+def _wait_for_bpic_saveall_page(page: Page, *, timeout_ms: int = 12000) -> dict[str, Any]:
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+    except PlaywrightError:
+        pass
+    form_locator = page.locator("form[name='frm']")
+    save_button = page.locator("#subb")
+    province_select = page.locator("#addrprovince")
+    try:
+        if form_locator.count() <= 0:
+            return {"ok": False, "reason": "saveall_form_not_found"}
+        if save_button.count() <= 0:
+            return {"ok": False, "reason": "saveall_submit_not_found"}
+        if province_select.count() <= 0:
+            return {"ok": False, "reason": "saveall_province_not_found"}
+        save_button.first.wait_for(state="visible", timeout=timeout_ms)
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "saveall_page_not_ready", "detail": str(exc)}
+    page.wait_for_timeout(1200)
+    form_action = None
+    try:
+        form_action = form_locator.first.get_attribute("action")
+    except PlaywrightError:
+        form_action = None
+    return {
+        "ok": True,
+        "reason": "saveall_page_ready",
+        "title": page.title(),
+        "page_url": page.url,
+        "form_action": form_action,
+    }
+
+
+def _open_bpic_accident_save_page(
+    page: Page,
+    *,
+    dialogs: list[dict[str, Any]],
+    timeout_ms: int = 15000,
+) -> tuple[Page, dict[str, Any]]:
+    confirm_button = page.locator("button[ng-click*='confirmTA']").first
+    try:
+        with page.context.expect_page(timeout=timeout_ms) as popup_info:
+            confirm_button.click()
+        save_page = popup_info.value
+        _attach_dialog_collector(save_page, dialogs)
+        try:
+            save_page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+        except PlaywrightError:
+            pass
+        save_page.wait_for_timeout(1800)
+        try:
+            save_page.bring_to_front()
+        except PlaywrightError:
+            pass
+        return save_page, {
+            "ok": True,
+            "reason": "popup_opened",
+            "opened_new_page": True,
+            "page_url": save_page.url,
+            "page_title": save_page.title(),
+        }
+    except PlaywrightTimeoutError:
+        try:
+            confirm_button.click()
+            page.wait_for_timeout(1800)
+        except PlaywrightError as exc:
+            return page, {
+                "ok": False,
+                "reason": "confirm_click_failed",
+                "detail": str(exc),
+                "opened_new_page": False,
+            }
+        return page, {
+            "ok": True,
+            "reason": "popup_not_detected",
+            "opened_new_page": False,
+            "page_url": page.url,
+            "page_title": page.title(),
+        }
+
+
+def _wait_for_select_option_label(
+    page: Page,
+    selector: str,
+    label: str,
+    *,
+    timeout_ms: int = 12000,
+    poll_ms: int = 500,
+) -> dict[str, Any]:
+    normalized_target = _choice_match_key(label)
+    deadline = time.time() + (timeout_ms / 1000.0)
+    last_options: list[str] = []
+    while time.time() < deadline:
+        locator = page.locator(selector)
+        if locator.count() > 0:
+            try:
+                options_locator = locator.first.locator("option")
+                option_count = options_locator.count()
+            except PlaywrightError:
+                option_count = 0
+            options: list[str] = []
+            for index in range(option_count):
+                try:
+                    option_text = options_locator.nth(index).inner_text().strip()
+                except PlaywrightError:
+                    continue
+                if option_text:
+                    options.append(option_text)
+            last_options = options
+            if any(_choice_match_key(option) == normalized_target for option in options):
+                return {
+                    "ok": True,
+                    "reason": "option_available",
+                    "options": options,
+                }
+        page.wait_for_timeout(poll_ms)
+    return {
+        "ok": False,
+        "reason": "option_not_available",
+        "options": last_options,
+    }
+
+
+def _capture_bpic_submit_modal_state(page: Page) -> dict[str, Any]:
+    script = """
+    (() => {
+      const bodyText = document.body && document.body.innerText ? document.body.innerText : '';
+      const orderMatch = bodyText.match(/订单号[:：]\\s*([^\\s]+)/);
+      let submitFlag = '';
+      let submitDisplayMode = '';
+      if (window.angular) {
+        const scope = window.angular.element(document.body).scope();
+        submitFlag = scope?.submitFlag || '';
+        submitDisplayMode = scope?.submitDisplayMode || '';
+      }
+      const confirmButton = document.querySelector("button[ng-click='ok()']");
+      const visible = !!(confirmButton && confirmButton.offsetParent !== null);
+      return {
+        submit_flag: submitFlag,
+        submit_display_mode: submitDisplayMode,
+        order_no: orderMatch ? orderMatch[1] : '',
+        confirm_button_visible: visible,
+        body_has_order_label: bodyText.indexOf('订单号') >= 0,
+        body_has_success_label: bodyText.indexOf('暂存') >= 0 && bodyText.indexOf('确认') >= 0,
+      };
+    })()
+    """
+    try:
+        raw_result = page.evaluate(f"JSON.stringify({script})")
+    except PlaywrightError:
+        return {}
+    if not isinstance(raw_result, str) or not raw_result:
+        return {}
+    try:
+        result = json.loads(raw_result)
+    except json.JSONDecodeError:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def _wait_for_bpic_save_success(
+    page: Page,
+    *,
+    dialogs: list[dict[str, Any]],
+    dialog_start_index: int,
+    timeout_ms: int = 12000,
+) -> dict[str, Any]:
+    deadline = time.time() + (timeout_ms / 1000.0)
+    while time.time() < deadline:
+        new_dialogs = dialogs[dialog_start_index:]
+        for dialog in new_dialogs:
+            message = str(dialog.get("message") or "").strip()
+            if "暂存成功" in message:
+                return {
+                    "ok": True,
+                    "reason": "dialog_success",
+                    "message": message,
+                }
+        try:
+            body_text = page.locator("body").inner_text(timeout=1500)
+        except PlaywrightError:
+            body_text = ""
+        if "非车信息暂存成功" in body_text or ("存储结果" in body_text and "暂存成功" in body_text):
+            return {
+                "ok": True,
+                "reason": "saveall_result_success",
+                "message": "非车信息暂存成功",
+            }
+        if "暂存成功" in body_text:
+            return {
+                "ok": True,
+                "reason": "body_text_success",
+                "message": "暂存成功",
+            }
+        modal_state = _capture_bpic_submit_modal_state(page)
+        if (
+            str(modal_state.get("submit_flag") or "") == "save"
+            and str(modal_state.get("submit_display_mode") or "") in {"SUCCESS", "JustASUCCESS"}
+        ):
+            return {
+                "ok": True,
+                "reason": "submit_modal_success",
+                "message": "暂存成功",
+                "modal_state": modal_state,
+            }
+        if bool(modal_state.get("confirm_button_visible")) and str(modal_state.get("order_no") or "").strip():
+            return {
+                "ok": True,
+                "reason": "submit_modal_order_success",
+                "message": "暂存成功",
+                "modal_state": modal_state,
+            }
+        page.wait_for_timeout(800)
+    return {
+        "ok": False,
+        "reason": "save_success_not_detected",
+        "dialogs": dialogs[dialog_start_index:],
+        "page_text_sample": _page_text_sample(page, limit=1000),
+        "modal_state": _capture_bpic_submit_modal_state(page),
     }
 
 
@@ -951,6 +1637,7 @@ def _apply_bpic_handler_selection(
     candidates = candidates_result.get("candidates")
     if not isinstance(candidates, list):
         return {"ok": False, "reason": "invalid_candidates"}
+    requested_code, requested_name = _parse_bpic_lookup_value(value)
     selected_item = _select_bpic_lookup_candidate(
         [item for item in candidates if isinstance(item, dict)],
         requested_value=value,
@@ -1761,6 +2448,147 @@ def _collect_visible_field_catalog(page: Page) -> list[dict[str, Any]]:
     return fields
 
 
+def _capture_bpic_reference_page(
+    page: Page,
+    *,
+    output_dir: Path,
+    stage_name: str,
+) -> dict[str, Any]:
+    screenshot_path = output_dir / f"{stage_name}.png"
+    html_path = output_dir / f"{stage_name}.html"
+    fields_path = output_dir / f"{stage_name}-fields.json"
+    page.screenshot(path=str(screenshot_path), full_page=True)
+    html_path.write_text(page.content(), encoding="utf-8")
+    fields = _collect_visible_field_catalog(page)
+    fields_path.write_text(json.dumps(fields, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "stage": stage_name,
+        "page_url": page.url,
+        "page_title": page.title(),
+        "screenshot_path": str(screenshot_path),
+        "html_path": str(html_path),
+        "field_catalog_path": str(fields_path),
+        "field_count": len(fields),
+    }
+
+
+def _find_visible_controls_by_label(
+    page: Page,
+    *,
+    label_text: str,
+    section_text: str | None = None,
+    field_types: tuple[str, ...] | None = None,
+) -> list[tuple[Any, dict[str, Any]]]:
+    matches: list[tuple[Any, dict[str, Any]]] = []
+    wanted_label = _normalized_text(label_text)
+    wanted_section = _normalized_text(section_text)
+    for selector in ("select", "input", "textarea"):
+        for control in page.query_selector_all(selector):
+            snapshot = _extract_control_snapshot(control)
+            if snapshot is None:
+                continue
+            snapshot_label = _normalized_text(str(snapshot.get("label") or ""))
+            if wanted_label and wanted_label not in snapshot_label:
+                continue
+            if wanted_section:
+                snapshot_section = _normalized_text(str(snapshot.get("section") or ""))
+                if wanted_section not in snapshot_section:
+                    continue
+            field_type = str(snapshot.get("field_type") or "")
+            if field_types is not None and field_type not in field_types:
+                continue
+            matches.append((control, snapshot))
+    return matches
+
+
+def _select_control_option_by_visible_label(
+    page: Page,
+    *,
+    label_text: str,
+    option_text: str,
+    section_text: str | None = None,
+    wait_ms: int = 1200,
+) -> dict[str, Any]:
+    wanted_option = _normalized_text(option_text)
+    for control, snapshot in _find_visible_controls_by_label(
+        page,
+        label_text=label_text,
+        section_text=section_text,
+        field_types=("select",),
+    ):
+        options = snapshot.get("options")
+        if not isinstance(options, list):
+            continue
+        exact_match = next((item for item in options if _normalized_text(str(item)) == wanted_option), None)
+        contains_match = exact_match or next(
+            (item for item in options if wanted_option and wanted_option in _normalized_text(str(item))),
+            None,
+        )
+        if not contains_match:
+            continue
+        try:
+            control.select_option(label=str(contains_match))
+        except PlaywrightError as exc:
+            return {"ok": False, "reason": "select_failed", "detail": str(exc), "snapshot": snapshot}
+        page.wait_for_timeout(wait_ms)
+        return {"ok": True, "selected": str(contains_match), "snapshot": snapshot}
+    return {"ok": False, "reason": "control_not_found", "label_text": label_text, "option_text": option_text}
+
+
+def _set_control_value_by_visible_label(
+    page: Page,
+    *,
+    label_text: str,
+    value: str,
+    section_text: str | None = None,
+    wait_ms: int = 800,
+) -> dict[str, Any]:
+    wanted_value = str(value)
+    for control, snapshot in _find_visible_controls_by_label(
+        page,
+        label_text=label_text,
+        section_text=section_text,
+        field_types=("text", "number", "textarea"),
+    ):
+        try:
+            control.scroll_into_view_if_needed()
+        except PlaywrightError:
+            pass
+        try:
+            control.fill(wanted_value)
+        except PlaywrightError:
+            try:
+                control.click(force=True)
+                control.fill(wanted_value)
+            except PlaywrightError as exc:
+                return {"ok": False, "reason": "fill_failed", "detail": str(exc), "snapshot": snapshot}
+        page.wait_for_timeout(wait_ms)
+        return {"ok": True, "value": wanted_value, "snapshot": snapshot}
+    return {"ok": False, "reason": "control_not_found", "label_text": label_text, "value": wanted_value}
+
+
+def _current_control_value_by_visible_label(
+    page: Page,
+    *,
+    label_text: str,
+    section_text: str | None = None,
+) -> str | None:
+    matches = _find_visible_controls_by_label(
+        page,
+        label_text=label_text,
+        section_text=section_text,
+        field_types=("select", "text", "number", "textarea"),
+    )
+    if not matches:
+        return None
+    snapshot = matches[0][1]
+    value = snapshot.get("current_value")
+    if value is None:
+        return None
+    resolved = str(value).strip()
+    return resolved or None
+
+
 def _locator_input_value(page: Page, selector: str) -> str | None:
     locator = page.locator(selector)
     if locator.count() <= 0:
@@ -1945,11 +2773,13 @@ def _analyze_storage_state_dependencies(
 class BpicMotorAdapter:
     browser_profile_dir: Path | None = None
     storage_state_path: Path | None = None
+    accident_products_path: Path | None = None
     diagnostics_dir: Path | None = None
     base_url: str | None = None
     bootstrap_url: str | None = None
     username: str | None = None
     password: str | None = None
+    default_accident_insurance_amount: int = 200
 
     carrier_code: str = "bpic_motor"
 
@@ -1958,11 +2788,13 @@ class BpicMotorAdapter:
         return cls(
             browser_profile_dir=settings.resolved_bpic_browser_profile_dir,
             storage_state_path=settings.resolved_bpic_storage_state_path,
+            accident_products_path=settings.resolved_bpic_accident_products_path,
             diagnostics_dir=settings.resolved_bpic_diagnostics_dir,
             base_url=getattr(settings, "bpic_base_url", None) or "https://biz.bpic.com.cn/motor/pspcc/app/#/",
             bootstrap_url=getattr(settings, "bpic_bootstrap_url", None) or "http://eservice.ciitc.com.cn/ePolicy/download",
             username=getattr(settings, "bpic_username", None),
             password=getattr(settings, "bpic_password", None),
+            default_accident_insurance_amount=int(getattr(settings, "default_accident_insurance_amount", 200) or 200),
         )
 
     def configuration_requirements(self) -> list[str]:
@@ -2845,6 +3677,346 @@ class BpicMotorAdapter:
         }
         return snapshot
 
+    def _load_accident_product_catalog(self) -> dict[str, Any]:
+        if self.accident_products_path is None:
+            return {
+                "default_amount": int(self.default_accident_insurance_amount or 200),
+                "packages": [],
+                "source_path": None,
+                "loaded": False,
+            }
+        return _load_bpic_accident_product_catalog(
+            self.accident_products_path,
+            fallback_default_amount=int(self.default_accident_insurance_amount or 200),
+        )
+
+    def _apply_motorcycle_accident_package(
+        self,
+        page: Page,
+        *,
+        package: dict[str, Any],
+        policy_province: str,
+        policy_city: str,
+        policy_county: str,
+        dialogs: list[dict[str, Any]],
+        output_dir: Path,
+    ) -> list[dict[str, Any]]:
+        steps: list[dict[str, Any]] = []
+        checkbox_applied = _set_checkbox_state(page, "input[ng-model='products.insureTA']", checked=True)
+        steps.append(
+            {
+                "action": "set_checkbox",
+                "selector": "input[ng-model='products.insureTA']",
+                "checked": True,
+                "description": "勾选是否投保非车产品",
+                "applied": checkbox_applied or bool(_locator_checked(page, "input[ng-model='products.insureTA']")),
+            }
+        )
+        page.wait_for_timeout(1800)
+        accident_row_selector = "select[ng-model='product.classCode']"
+        row_count = page.locator(accident_row_selector).count()
+        add_button_clicked = False
+        if row_count <= 0:
+            add_button = page.locator("button[ng-click*='addProduct']").first
+            try:
+                if add_button.is_visible():
+                    add_button.click()
+                    add_button_clicked = True
+                    page.wait_for_timeout(1800)
+            except PlaywrightError:
+                add_button_clicked = False
+            row_count = page.locator(accident_row_selector).count()
+        steps.append(
+            {
+                "action": "ensure_accident_product_row",
+                "description": "确保非车产品表格已渲染",
+                "applied": row_count > 0,
+                "result": {
+                    "row_count": row_count,
+                    "add_button_clicked": add_button_clicked,
+                },
+            }
+        )
+
+        delete_buttons = page.locator("button[ng-click*='delProduct']")
+        delete_count = delete_buttons.count()
+        removed_extra_rows = 0
+        if delete_count > 1:
+            for index in range(delete_count - 1, 0, -1):
+                try:
+                    delete_buttons.nth(index).click()
+                    removed_extra_rows += 1
+                    page.wait_for_timeout(800)
+                except PlaywrightError:
+                    continue
+        if removed_extra_rows > 0:
+            row_count = page.locator(accident_row_selector).count()
+            steps.append(
+                {
+                    "action": "cleanup_accident_rows",
+                    "description": "删除多余的非车产品空白行",
+                    "applied": True,
+                    "result": {
+                        "removed_rows": removed_extra_rows,
+                        "remaining_rows": row_count,
+                    },
+                }
+            )
+
+        tb_mode_selector = "select[ng-model='proposal.tbMode']"
+        tb_mode_value = _current_selected_option_by_selector(page, tb_mode_selector)
+        if not tb_mode_value:
+            tb_mode_value = _select_first_nonempty_option(page, tb_mode_selector)
+        steps.append(
+            {
+                "action": "select_option",
+                "selector": tb_mode_selector,
+                "description": "确认非车产品补贴模式",
+                "applied": bool(tb_mode_value),
+                "value": tb_mode_value,
+            }
+        )
+
+        selection_results = (
+            (
+                "select[ng-model='product.classCode']",
+                "险类",
+                str(package.get("risk_type") or ""),
+            ),
+            (
+                "select[ng-model='product.riskCode']",
+                "险种",
+                str(package.get("risk_name") or ""),
+            ),
+            (
+                "select[ng-model='product.productKey']",
+                "产品名称",
+                str(package.get("product_name") or ""),
+            ),
+            (
+                "select[ng-model='product.comboCode']",
+                "方案",
+                str(package.get("plan_name") or ""),
+            ),
+        )
+        selection_step_results: list[dict[str, Any]] = []
+        for selector, label_text, value in selection_results:
+            result = _select_option_by_label_with_retry(page, selector, value) if value else {"ok": False, "reason": "empty_value", "options": []}
+            selection_step_results.append(
+                {
+                    "action": "select_option",
+                    "selector": selector,
+                    "label": label_text,
+                    "value": value,
+                    "description": f"选择意外险{label_text}",
+                    "applied": bool(result.get("ok")),
+                    "available": result.get("options"),
+                    "result": result,
+                }
+            )
+        steps.extend(selection_step_results)
+        quantity_value = str(_to_positive_int(package.get("quantity"), default=1) or 1)
+        quantity_result = _select_option_by_label_with_retry(page, "select[ng-model='product.perunit']", quantity_value)
+        steps.append(
+            {
+                "action": "select_option",
+                "selector": "select[ng-model='product.perunit']",
+                "label": "份数",
+                "value": quantity_value,
+                "description": "选择意外险份数",
+                "applied": bool(quantity_result.get("ok")),
+                "available": quantity_result.get("options"),
+                "result": quantity_result,
+            }
+        )
+
+        save_page, confirm_result = _open_bpic_accident_save_page(page, dialogs=dialogs)
+        steps.append(
+            {
+                "action": "click_button",
+                "selector": "button[ng-click*='confirmTA']",
+                "description": "信息确认及暂存",
+                "applied": bool(confirm_result.get("ok")),
+                "result": confirm_result,
+            }
+        )
+        save_page_result = _wait_for_bpic_saveall_page(save_page)
+        steps.append(
+            {
+                "action": "wait_save_page",
+                "description": "等待进入意外险暂存页",
+                "applied": bool(save_page_result.get("ok")),
+                "result": save_page_result,
+            }
+        )
+        try:
+            page_reference = _capture_bpic_reference_page(save_page, output_dir=output_dir, stage_name="saveall_before_save")
+        except PlaywrightError as exc:
+            page_reference = {"ok": False, "reason": "capture_failed", "detail": str(exc)}
+        steps.append(
+            {
+                "action": "capture_reference_page",
+                "description": "保存 saveAll 页面截图、HTML 和字段快照",
+                "applied": bool(page_reference.get("html_path")),
+                "result": page_reference,
+            }
+        )
+
+        province_value = str(policy_province or "").strip()
+        province_result = (
+            _select_option_by_label_with_retry(save_page, "#addrprovince", province_value) if province_value else {"ok": False, "reason": "empty_value", "options": []}
+        )
+        steps.append(
+            {
+                "action": "select_option",
+                "selector": "#addrprovince",
+                "label": "投保人省",
+                "value": province_value,
+                "description": "在 saveAll 页面选择投保人省",
+                "applied": bool(province_result.get("ok")),
+                "available": province_result.get("options"),
+                "result": province_result,
+            }
+        )
+
+        city_value = str(policy_city or "").strip()
+        city_wait_result = (
+            _wait_for_select_option_label(save_page, "#addrcity", city_value) if city_value else {"ok": False, "reason": "empty_value", "options": []}
+        )
+        steps.append(
+            {
+                "action": "wait_select_options",
+                "selector": "#addrcity",
+                "label": "投保人市",
+                "value": city_value,
+                "description": "等待 saveAll 页面投保人市选项加载完成",
+                "applied": bool(city_wait_result.get("ok")),
+                "available": city_wait_result.get("options"),
+                "result": city_wait_result,
+            }
+        )
+        city_result = (
+            _select_option_by_label_with_retry(save_page, "#addrcity", city_value) if city_wait_result.get("ok") and city_value else {"ok": False, "reason": "option_not_ready", "options": city_wait_result.get("options", [])}
+        )
+        steps.append(
+            {
+                "action": "select_option",
+                "selector": "#addrcity",
+                "label": "投保人市",
+                "value": city_value,
+                "description": "在 saveAll 页面选择投保人市",
+                "applied": bool(city_result.get("ok")),
+                "available": city_result.get("options"),
+                "result": city_result,
+            }
+        )
+
+        district_selector = "#district"
+        district_value = str(policy_county or "").strip()
+        district_locator = save_page.locator(district_selector)
+        if district_locator.count() > 0 and district_value:
+            district_wait_result = _wait_for_select_option_label(save_page, district_selector, district_value)
+            steps.append(
+                {
+                    "action": "wait_select_options",
+                    "selector": district_selector,
+                    "label": "投保人区",
+                    "value": district_value,
+                    "description": "等待 saveAll 页面投保人区选项加载完成",
+                    "applied": bool(district_wait_result.get("ok")),
+                    "available": district_wait_result.get("options"),
+                    "result": district_wait_result,
+                }
+            )
+            district_result = (
+                _select_option_by_label_with_retry(save_page, district_selector, district_value)
+                if district_wait_result.get("ok")
+                else {"ok": False, "reason": "option_not_ready", "options": district_wait_result.get("options", [])}
+            )
+            steps.append(
+                {
+                    "action": "select_option",
+                    "selector": district_selector,
+                    "label": "投保人区",
+                    "value": district_value,
+                    "description": "在 saveAll 页面选择投保人区",
+                    "applied": bool(district_result.get("ok")),
+                    "available": district_result.get("options"),
+                    "result": district_result,
+                }
+            )
+        else:
+            steps.append(
+                {
+                    "action": "select_option",
+                    "selector": district_selector,
+                    "label": "投保人区",
+                    "value": district_value,
+                    "description": "尝试在 saveAll 页面选择投保人区",
+                    "applied": False,
+                    "result": {
+                        "ok": False,
+                        "reason": "selector_not_found" if district_locator.count() <= 0 else "empty_value",
+                    },
+                }
+            )
+
+        dialog_start_index = len(dialogs)
+        save_result = False
+        save_button = save_page.locator("#subb").first
+        try:
+            if save_button.is_visible():
+                try:
+                    with save_page.expect_navigation(wait_until="domcontentloaded", timeout=15000):
+                        save_button.click()
+                except PlaywrightTimeoutError:
+                    save_button.click()
+                save_result = True
+                save_page.wait_for_timeout(1500)
+        except PlaywrightError:
+            save_result = False
+        steps.append(
+            {
+                "action": "click_button",
+                "selector": "#subb",
+                "description": "点击 saveAll 页面底部暂存按钮",
+                "applied": save_result,
+            }
+        )
+
+        save_success_result = _wait_for_bpic_save_success(save_page, dialogs=dialogs, dialog_start_index=dialog_start_index)
+        steps.append(
+            {
+                "action": "verify_save_success",
+                "description": "确认页面提示暂存成功",
+                "applied": bool(save_success_result.get("ok")),
+                "result": save_success_result,
+            }
+        )
+        try:
+            after_save_reference = _capture_bpic_reference_page(save_page, output_dir=output_dir, stage_name="saveall_after_save")
+        except PlaywrightError as exc:
+            after_save_reference = {"ok": False, "reason": "capture_failed", "detail": str(exc)}
+        steps.append(
+            {
+                "action": "capture_reference_page",
+                "description": "保存 saveAll 暂存后页面截图、HTML 和字段快照",
+                "applied": bool(after_save_reference.get("html_path")),
+                "result": after_save_reference,
+            }
+        )
+        if save_page is not page:
+            try:
+                save_page.close()
+            except PlaywrightError:
+                pass
+            try:
+                page.bring_to_front()
+            except PlaywrightError:
+                pass
+            page.wait_for_timeout(1200)
+        return steps
+
     def run_motorcycle_draft(
         self,
         *,
@@ -2857,6 +4029,7 @@ class BpicMotorAdapter:
         postal_code: str = BPIC_MOTORCYCLE_TEST_DEFAULTS["postal_code"],
         mobile: str | None = None,
         include_accident: bool = False,
+        accident_amount: int | None = None,
     ) -> dict[str, Any]:
         missing = self.configuration_requirements()
         if missing:
@@ -2901,6 +4074,37 @@ class BpicMotorAdapter:
         steps: list[dict[str, Any]] = []
         stages: list[dict[str, Any]] = []
         wait_for_manual_close = False
+        accident_catalog = self._load_accident_product_catalog()
+        accident_resolution: dict[str, Any] | None = None
+        if include_accident:
+            accident_resolution = _resolve_bpic_accident_package(
+                accident_catalog,
+                requested_amount=accident_amount,
+            )
+            if not accident_resolution.get("ok"):
+                result_path = output_dir / "draft-result.json"
+                payload = {
+                    "status": "accident_package_unavailable",
+                    "summary": "BPIC 意外险方案未配置完成，当前无法自动选择对应产品。",
+                    "generated_at": datetime.now(HK_TZ).isoformat(),
+                    "carrier_code": self.carrier_code,
+                    "target_url": target_url,
+                    "data_dir": str(resolved_data_dir),
+                    "resolved_inputs": {
+                        "include_accident": include_accident,
+                        "accident_amount": accident_resolution.get("resolved_amount"),
+                    },
+                    "accident_catalog": {
+                        "source_path": accident_catalog.get("source_path"),
+                        "default_amount": accident_catalog.get("default_amount"),
+                        "available_amounts": accident_resolution.get("available_amounts"),
+                    },
+                    "accident_resolution": accident_resolution,
+                    "output_dir": str(output_dir),
+                    "result_path": str(result_path),
+                }
+                result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                return payload
 
         with sync_playwright() as playwright:
             browser = playwright.firefox.launch(headless=headless)
@@ -3253,15 +4457,20 @@ class BpicMotorAdapter:
                     )
 
                     if include_accident:
-                        steps.append(
-                            {
-                                "action": "set_checkbox",
-                                "selector": "input[ng-model='products.insureTA']",
-                                "checked": True,
-                                "description": "勾选是否投保非车产品",
-                                "applied": _set_checkbox_state(page, "input[ng-model='products.insureTA']", checked=True),
-                            }
-                        )
+                        assert accident_resolution is not None
+                        accident_package = accident_resolution.get("package")
+                        if isinstance(accident_package, dict):
+                            steps.extend(
+                                self._apply_motorcycle_accident_package(
+                                    page,
+                                    package=accident_package,
+                                    policy_province=BPIC_MOTORCYCLE_TEST_DEFAULTS["policy_province"],
+                                    policy_city=str(key_fields.get("policy_city") or BPIC_MOTORCYCLE_TEST_DEFAULTS["policy_city"]),
+                                    policy_county=str(key_fields.get("policy_county") or BPIC_MOTORCYCLE_TEST_DEFAULTS["policy_county"]),
+                                    dialogs=dialogs,
+                                    output_dir=output_dir,
+                                )
+                            )
 
                     stages.append(self._capture_motorcycle_draft_stage(page, output_dir=output_dir, stage_name="draft_ready"))
                     wait_for_manual_close = not headless
@@ -3290,7 +4499,14 @@ class BpicMotorAdapter:
                 "postal_code": resolved_postal_code,
                 "mobile": resolved_mobile,
                 "include_accident": include_accident,
+                "accident_amount": accident_resolution.get("resolved_amount") if isinstance(accident_resolution, dict) else None,
+                "accident_package": accident_resolution.get("package") if isinstance(accident_resolution, dict) else None,
             },
+            "accident_catalog": {
+                "source_path": accident_catalog.get("source_path"),
+                "default_amount": accident_catalog.get("default_amount"),
+            },
+            "accident_resolution": accident_resolution,
             "steps": steps,
             "dialogs": dialogs,
             "stages": stages,
@@ -3325,6 +4541,10 @@ class BpicMotorAdapter:
                     "identify_info": _locator_selected_text(page, "select[ng-model='proposal.saleInfo.identifyInfo']"),
                     "business_attribute": _locator_selected_text(page, "select[ng-model='proposal.saleInfo.businessAttribute']"),
                     "policy_holder_email": _locator_input_value(page, "input[ng-model='proposal.customer.policyHolder.email']"),
+                    "policy_holder_address_province": _locator_input_value(page, "input[ng-model='proposal.customer.policyHolder.address1Name']"),
+                    "policy_holder_address_city": _locator_input_value(page, "input[ng-model='proposal.customer.policyHolder.address2Name']"),
+                    "policy_holder_address_county": _locator_input_value(page, "input[ng-model='proposal.customer.policyHolder.address3Name']"),
+                    "policy_holder_address_detail": _locator_input_value(page, "input[ng-model='proposal.customer.policyHolder.insuredAddress']"),
                     "policy_holder_relation": _locator_selected_text(page, "select[ng-model='proposal.customer.policyHolder.appliInsuredRelation']"),
                     "policy_holder_citizenship": _locator_selected_text(page, "select[ng-model='proposal.customer.policyHolder.appliCitizenshipBC']"),
                     "policy_holder_country": _locator_selected_text(page, "select[ng-model='proposal.customer.policyHolder.appliCountryBC']"),
@@ -3341,6 +4561,15 @@ class BpicMotorAdapter:
                     "tax_payer_identify_number": _locator_input_value(page, "input[ng-model='CI.tax.taxPayerIdentifyNumber']"),
                     "tax_unladen_mass": _locator_input_value(page, "input[ng-model='CI.tax.unladenMass']"),
                     "vehicle_unladen_mass": _locator_input_value(page, "input[ng-model='proposal.insuredObject.simpleStadarCar.unladenMass']"),
+                    "accident_enabled": _locator_checked(page, "input[ng-model='products.insureTA']"),
+                    "accident_tb_mode": _current_selected_option_by_selector(page, "select[ng-model='proposal.tbMode']"),
+                    "accident_row_count": page.locator("select[ng-model='product.classCode']").count(),
+                    "accident_risk_type": _current_selected_option_by_selector(page, "select[ng-model='product.classCode']"),
+                    "accident_risk_name": _current_selected_option_by_selector(page, "select[ng-model='product.riskCode']"),
+                    "accident_product_name": _current_selected_option_by_selector(page, "select[ng-model='product.productKey']"),
+                    "accident_plan_name": _current_selected_option_by_selector(page, "select[ng-model='product.comboCode']"),
+                    "accident_quantity": _current_selected_option_by_selector(page, "select[ng-model='product.perunit']"),
+                    "submit_modal_state": _capture_bpic_submit_modal_state(page),
                 }
             )
             key_fields.update(sale_info_snapshot)

@@ -573,6 +573,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also tick the non-car accident insurance checkbox after the mandatory vehicle and customer fields are ready.",
     )
+    bpic_motorcycle_draft_parser.add_argument(
+        "--accident-amount",
+        type=int,
+        default=None,
+        help="Optional accident insurance amount override. When omitted the adapter resolves it from config defaults.",
+    )
 
     return parser
 
@@ -834,6 +840,11 @@ def _print_bpic_motorcycle_draft_result(result: dict[str, object]) -> None:
                 print(f"保单邮箱: {resolved_inputs['policy_email']}")
             if resolved_inputs.get("mobile"):
                 print(f"手机号: {resolved_inputs['mobile']}")
+            if resolved_inputs.get("accident_amount") is not None:
+                print(f"意外险金额: {resolved_inputs['accident_amount']}")
+            accident_package = resolved_inputs.get("accident_package")
+            if isinstance(accident_package, dict) and accident_package.get("product_name"):
+                print(f"意外险产品: {accident_package['product_name']}")
         stages = result.get("stages")
         if isinstance(stages, list):
             print(f"阶段数量: {len(stages)}")
@@ -1299,6 +1310,7 @@ def main(argv: list[str] | None = None) -> int:
             postal_code=str(args.postal_code),
             mobile=str(args.mobile).strip() if args.mobile else None,
             include_accident=bool(args.include_accident),
+            accident_amount=int(args.accident_amount) if args.accident_amount is not None else None,
         )
         payload = _json_payload(result)
         _print_bpic_motorcycle_draft_result(payload)

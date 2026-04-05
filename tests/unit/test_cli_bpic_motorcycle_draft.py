@@ -41,6 +41,7 @@ def test_cli_bpic_motorcycle_draft_runs_with_defaults(monkeypatch, capsys, tmp_p
             postal_code: str,
             mobile: str | None,
             include_accident: bool,
+            accident_amount: int | None,
         ) -> dict[str, object]:
             captured["data_dir"] = data_dir
             captured["headless"] = headless
@@ -51,6 +52,7 @@ def test_cli_bpic_motorcycle_draft_runs_with_defaults(monkeypatch, capsys, tmp_p
             captured["postal_code"] = postal_code
             captured["mobile"] = mobile
             captured["include_accident"] = include_accident
+            captured["accident_amount"] = accident_amount
             return {
                 "status": "completed",
                 "summary": "BPIC motorcycle draft automation completed.",
@@ -58,6 +60,7 @@ def test_cli_bpic_motorcycle_draft_runs_with_defaults(monkeypatch, capsys, tmp_p
                 "resolved_inputs": {
                     "policy_email": policy_email,
                     "mobile": "18673456229",
+                    "accident_amount": accident_amount,
                 },
                 "stages": [
                     {
@@ -88,6 +91,7 @@ def test_cli_bpic_motorcycle_draft_runs_with_defaults(monkeypatch, capsys, tmp_p
     assert captured["postal_code"] == "423000"
     assert captured["mobile"] is None
     assert captured["include_accident"] is False
+    assert captured["accident_amount"] is None
     assert "BPIC 摩托车录单草稿已完成。" in captured_io.out
     assert str(tmp_path / "draft-result.json") in captured_io.out
     assert "保单邮箱: bot@example.com" in captured_io.out
@@ -133,6 +137,8 @@ def test_cli_bpic_motorcycle_draft_accepts_overrides(monkeypatch, capsys, tmp_pa
             "--mobile",
             "13800138000",
             "--include-accident",
+            "--accident-amount",
+            "300",
         ]
     )
 
@@ -146,3 +152,4 @@ def test_cli_bpic_motorcycle_draft_accepts_overrides(monkeypatch, capsys, tmp_pa
     assert captured["postal_code"] == "410000"
     assert captured["mobile"] == "13800138000"
     assert captured["include_accident"] is True
+    assert captured["accident_amount"] == 300

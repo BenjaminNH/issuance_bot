@@ -20,6 +20,39 @@ def test_summary_exposes_core_runtime_paths() -> None:
 
     assert summary["sqlite_path"]
     assert summary["wechat_download_dir"]
+    assert summary["bpic_accident_products_path"]
+
+
+
+def test_resolved_bpic_accident_products_path_uses_override(tmp_path: Path) -> None:
+    settings = AppSettings(
+        app_data_dir=tmp_path / "var",
+        bpic_accident_products_path=tmp_path / "config" / "bpic-accident-products.json",
+    )
+
+    assert settings.resolved_bpic_accident_products_path == (tmp_path / "config" / "bpic-accident-products.json").resolve()
+
+
+def test_resolved_bpic_accident_products_path_prefers_local_file(tmp_path: Path, monkeypatch) -> None:
+    local_path = tmp_path / "config" / "bpic_motor_accident_products.local.json"
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    local_path.write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    settings = AppSettings(app_data_dir=tmp_path / "var")
+
+    assert settings.resolved_bpic_accident_products_path == local_path.resolve()
+
+
+def test_resolved_bpic_accident_products_path_falls_back_to_example(tmp_path: Path, monkeypatch) -> None:
+    example_path = tmp_path / "config" / "bpic_motor_accident_products.example.json"
+    example_path.parent.mkdir(parents=True, exist_ok=True)
+    example_path.write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    settings = AppSettings(app_data_dir=tmp_path / "var")
+
+    assert settings.resolved_bpic_accident_products_path == example_path.resolve()
 
 
 def test_summary_exposes_openrouter_flags() -> None:

@@ -393,6 +393,14 @@
   - 顶部默认勾选“交强 + 商业”，当前草稿会在证件上传完成后再取消商业险
   - 若过早勾选“是否投保非车产品”，页面可能提示“投保非车险电子邮箱不能为空”
   - 因此非车产品步骤应晚于客户邮箱回填
+- 已打通 BPIC 摩托车意外险自动选择：
+  - 当前已验证 200 元版本可自动完成“险类 / 险种 / 产品名称 / 方案 / 份数”选择
+  - 选择完成后点击“信息确认与暂存”会新开 `https://esales.bpic.com.cn/viewserver/saveAll` 页面
+  - 需要在 `saveAll` 页补齐投保人省 / 市 / 区，点击页面底部“暂存”
+  - 当前真实站点以结果页出现“存储结果 / 非车信息暂存成功”为最终生效信号，成功后需关闭该页并返回原 `proposalnew`
+  - 金额映射不再写死在代码里，改由配置文件驱动
+  - 仓库提交 `config/bpic_motor_accident_products.example.json`
+  - 本机真实覆盖配置建议放在 `config/bpic_motor_accident_products.local.json`
 
 当前命令入口：
 
@@ -501,6 +509,10 @@
   - `issuance-bot bpic-probe-motorcycle-prefill --data-dir var/test-file --upload-order id_then_vehicle`
 - 若想直接跑一遍摩托车录单草稿，停在“计算保费 / 提交核保”前：
   - `issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file`
+  - 若要一并测试意外险：
+    - `issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident`
+  - 若要强制指定意外险金额：
+    - `issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident --accident-amount 300`
 
 主要产物：
 

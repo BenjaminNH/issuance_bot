@@ -60,9 +60,39 @@ issuance-bot --env-file .env.local show-settings
 4. `bpic-session-keepalive [--interval-seconds 240] [--max-cycles 0] [--target home|proposalnew]`
 5. `bpic-export-field-catalog [--scenario default|motorcycle_personal_agent]... [--visible] [--output <json_path>]`
 6. `bpic-probe-motorcycle-prefill [--data-dir var/test-file] [--visible] [--upload-order vehicle_then_id|id_then_vehicle]`
-7. `bpic-run-motorcycle-draft [--data-dir var/test-file] [--visible] [--department <name>] [--agent <name>] [--handler <name>] [--policy-email <mail>] [--postal-code 423000] [--mobile <number>] [--include-accident]`
+7. `bpic-run-motorcycle-draft [--data-dir var/test-file] [--visible] [--department <name>] [--agent <name>] [--handler <name>] [--policy-email <mail>] [--postal-code 423000] [--mobile <number>] [--include-accident] [--accident-amount <amount>]`
 
-## 4. Gmail OAuth 独立命令
+## 4. BPIC 意外险配置约定
+
+BPIC 摩托车意外险现在采用“默认金额 + 配置映射表”：
+
+- 默认金额来自 `ISSUANCE_BOT_DEFAULT_ACCIDENT_INSURANCE_AMOUNT`
+- 运行时配置文件优先级：
+  1. `ISSUANCE_BOT_BPIC_ACCIDENT_PRODUCTS_PATH`
+  2. `config/bpic_motor_accident_products.local.json`
+  3. `config/bpic_motor_accident_products.example.json`
+
+推荐做法：
+
+- 仓库内提交 `config/bpic_motor_accident_products.example.json`
+- 本机真实覆盖配置使用 `config/bpic_motor_accident_products.local.json`
+- 若网站产品名称、方案名称或默认金额变了，优先改本地覆盖文件，不直接改示例文件
+
+当前 `bpic-run-motorcycle-draft` 的意外险参数约定：
+
+- `--include-accident`：启用意外险选择
+- `--accident-amount <amount>`：显式指定金额，比如 `200` 或 `300`
+- 不传 `--accident-amount` 时，会先用案件/默认金额，再去配置表里找对应套餐
+- 若金额未配置或该金额被标记为 `enabled=false`，命令会返回 `accident_package_unavailable`
+
+示例：
+
+```powershell
+issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident
+issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident --accident-amount 300
+```
+
+## 5. Gmail OAuth 独立命令
 
 入口：
 
@@ -74,7 +104,7 @@ issuance-bot --env-file .env.local show-settings
 issuance-bot-gmail-oauth-bootstrap --help
 ```
 
-## 5. 快速自检命令
+## 6. 快速自检命令
 
 ```powershell
 issuance-bot --help

@@ -50,6 +50,7 @@ class AppSettings(BaseSettings):
 
     bpic_browser_profile_dir: Path | None = None
     bpic_storage_state_path: Path | None = None
+    bpic_accident_products_path: Path | None = None
     bpic_base_url: str | None = None
     bpic_bootstrap_url: str | None = None
     bpic_username: str | None = None
@@ -123,6 +124,15 @@ class AppSettings(BaseSettings):
         return (self.bpic_storage_state_path or (self.resolved_browser_dir / "bpic_storage_state.json")).resolve()
 
     @property
+    def resolved_bpic_accident_products_path(self) -> Path:
+        if self.bpic_accident_products_path is not None:
+            return self.bpic_accident_products_path.resolve()
+        local_path = (Path("config") / "bpic_motor_accident_products.local.json").resolve()
+        if local_path.exists():
+            return local_path
+        return (Path("config") / "bpic_motor_accident_products.example.json").resolve()
+
+    @property
     def resolved_bpic_diagnostics_dir(self) -> Path:
         return (self.resolved_diagnostics_dir / "bpic_motor").resolve()
 
@@ -174,6 +184,7 @@ class AppSettings(BaseSettings):
             "default_accident_insurance_amount": self.default_accident_insurance_amount,
             "bpic_browser_profile_dir": str(self.resolved_bpic_browser_profile_dir),
             "bpic_storage_state_path": str(self.resolved_bpic_storage_state_path),
+            "bpic_accident_products_path": str(self.resolved_bpic_accident_products_path),
             "bpic_base_url": self.bpic_base_url,
             "bpic_bootstrap_url": self.bpic_bootstrap_url,
             "bpic_username_configured": bool(self.bpic_username),
