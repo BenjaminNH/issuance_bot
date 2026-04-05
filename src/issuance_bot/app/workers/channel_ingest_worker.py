@@ -25,7 +25,7 @@ class ChannelIngestWorker:
     heartbeat_host_name: str = field(default_factory=default_worker_host_name)
     heartbeat_run_id: str = field(default_factory=default_worker_run_id)
 
-    def run_once(self) -> dict[str, object]:
+    def run_once(self, *, scan_result: dict[str, object] | None = None) -> dict[str, object]:
         heartbeat = WorkerHeartbeatRecorder(
             self.db_session,
             worker_type="channel_ingest_worker",
@@ -50,7 +50,7 @@ class ChannelIngestWorker:
                 state=self.state,
                 max_last_n=self.max_last_n,
             )
-            outcome = worker.poll_once()
+            outcome = worker.poll_once(scan_result=scan_result)
             outcome_payload = {
                 "status": outcome.status,
                 "session_name": outcome.session_name,

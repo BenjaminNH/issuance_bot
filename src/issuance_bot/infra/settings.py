@@ -20,6 +20,7 @@ class AppSettings(BaseSettings):
 
     wechat_window_title: str = "微信"
     wechat_poll_seconds: int = 10
+    wechat_monitored_sessions: str | None = None
     wechat_download_dir: Path | None = None
     wechat_screenshot_dir: Path | None = None
 
@@ -73,6 +74,21 @@ class AppSettings(BaseSettings):
     @property
     def resolved_wechat_screenshot_dir(self) -> Path:
         return (self.wechat_screenshot_dir or (self.resolved_app_data_dir / "channel" / "screenshots")).resolve()
+
+    @property
+    def resolved_wechat_monitored_sessions(self) -> list[str]:
+        value = self.wechat_monitored_sessions
+        if not value:
+            return []
+        resolved: list[str] = []
+        seen: set[str] = set()
+        for item in str(value).split(","):
+            session_name = item.strip()
+            if not session_name or session_name in seen:
+                continue
+            seen.add(session_name)
+            resolved.append(session_name)
+        return resolved
 
     @property
     def resolved_mail_dir(self) -> Path:
@@ -134,6 +150,7 @@ class AppSettings(BaseSettings):
             "log_level": self.log_level,
             "wechat_window_title": self.wechat_window_title,
             "wechat_poll_seconds": self.wechat_poll_seconds,
+            "wechat_monitored_sessions": self.resolved_wechat_monitored_sessions,
             "wechat_download_dir": str(self.resolved_wechat_download_dir),
             "wechat_screenshot_dir": str(self.resolved_wechat_screenshot_dir),
             "gmail_mailbox_address": self.gmail_mailbox_address,

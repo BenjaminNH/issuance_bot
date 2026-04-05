@@ -31,8 +31,7 @@ class ChannelWorker:
     state: ChannelListenerState
     max_last_n: int = 20
 
-    def poll_once(self) -> ChannelWorkerOutcome:
-        scan_result = self.adapter.scan_visible_sessions()
+    def _poll_from_scan_result(self, *, scan_result: dict[str, Any]) -> ChannelWorkerOutcome:
         if not scan_result.get("success"):
             return ChannelWorkerOutcome(
                 status="scan_failed",
@@ -131,6 +130,10 @@ class ChannelWorker:
             new_messages=[],
             current_messages=current_messages,
         )
+
+    def poll_once(self, *, scan_result: dict[str, Any] | None = None) -> ChannelWorkerOutcome:
+        resolved_scan_result = scan_result if scan_result is not None else self.adapter.scan_visible_sessions()
+        return self._poll_from_scan_result(scan_result=resolved_scan_result)
 
 
 def worker_summary(

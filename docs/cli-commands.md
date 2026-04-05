@@ -43,11 +43,14 @@ issuance-bot --env-file .env.local show-settings
 ### 微信 / OCR / 邮件 / 意图 / Pipeline
 
 1. `channel-sync-once --session <name> [--max-last-n 20]`
-2. `ocr-sync-once [--limit 10]`
-3. `mail-sync-once [--max-results 25]`
-4. `intent-sync-once [--limit-sessions 10] [--window-size 20] [--allow-rule-fallback]`
-5. `pipeline-sync-once --session <name> [--max-last-n 20] [--ocr-limit 10] [--limit-sessions 10] [--window-size 20] [--limit-cases 5] [--allow-rule-fallback]`
-6. `underwriting-sync-once [--limit-cases 5]`
+2. `channel-sync-loop [--session <name>]... [--poll-seconds 10] [--max-last-n 20] [--max-sessions-per-cycle 0] [--probe-interval-seconds 0] [--run-seconds 0]`
+3. `orchestrator-sync-once [--ocr-limit 10] [--limit-sessions 10] [--window-size 20] [--mail-max-results 25] [--limit-cases 5] [--allow-rule-fallback]`
+4. `orchestrator-loop [--ocr-limit 10] [--limit-sessions 10] [--window-size 20] [--mail-max-results 25] [--limit-cases 5] [--allow-rule-fallback] [--idle-sleep-seconds 20] [--active-sleep-seconds 6] [--run-seconds 0]`
+5. `ocr-sync-once [--limit 10]`
+6. `mail-sync-once [--max-results 25]`
+7. `intent-sync-once [--limit-sessions 10] [--window-size 20] [--allow-rule-fallback]`
+8. `pipeline-sync-once --session <name> [--max-last-n 20] [--ocr-limit 10] [--limit-sessions 10] [--window-size 20] [--limit-cases 5] [--allow-rule-fallback]`
+9. `underwriting-sync-once [--limit-cases 5]`
 
 ### BPIC 相关
 
