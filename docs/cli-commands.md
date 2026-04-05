@@ -92,7 +92,26 @@ issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accide
 issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident --accident-amount 300
 ```
 
-## 5. Gmail OAuth 独立命令
+## 5. BPIC 基本信息人员配置
+
+摩托车草稿里的“代理人/经纪人”和“业务员”现在支持配置化默认值：
+
+- `ISSUANCE_BOT_BPIC_MOTORCYCLE_AGENT_NAME`
+- `ISSUANCE_BOT_BPIC_MOTORCYCLE_HANDLER_NAME`
+
+匹配规则：
+
+- 配置时可以只写姓名，例如 `陈永辉`、`王艳`
+- 也可以写完整的 `编号--姓名`
+- 网站实际下拉/树形项即使显示为“编号 + 姓名”，程序也会按“姓名优先、编号辅助”去匹配
+- 若明确配置了人员但站点候选中匹配不到，当前会直接报错，不再静默回退到第一个候选项
+
+CLI 覆盖规则：
+
+- `--agent` 和 `--handler` 优先级高于 `.env`
+- 未传 CLI 参数时，会先读上述配置项，再回落到内置默认值
+
+## 6. Gmail OAuth 独立命令
 
 入口：
 
@@ -104,7 +123,7 @@ issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accide
 issuance-bot-gmail-oauth-bootstrap --help
 ```
 
-## 6. 快速自检命令
+## 7. 快速自检命令
 
 ```powershell
 issuance-bot --help

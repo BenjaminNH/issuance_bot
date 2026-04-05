@@ -8,7 +8,11 @@ from issuance_bot import cli
 
 class _FakeContext:
     def __init__(self, base_dir: Path) -> None:
-        self.settings = SimpleNamespace(gmail_mailbox_address="bot@example.com")
+        self.settings = SimpleNamespace(
+            gmail_mailbox_address="bot@example.com",
+            bpic_motorcycle_agent_name=None,
+            bpic_motorcycle_handler_name=None,
+        )
         self.engine = object()
         self.initialized = False
         self.base_dir = base_dir
@@ -85,8 +89,8 @@ def test_cli_bpic_motorcycle_draft_runs_with_defaults(monkeypatch, capsys, tmp_p
     assert captured["data_dir"] == Path("var/test-file").resolve()
     assert captured["headless"] is True
     assert captured["department_name"] == "43100004--湖南郴州中心支公司直销业务二部"
-    assert captured["agent_name"] == "M430203000391--陈永辉"
-    assert captured["handler_name"] == "143049749--陈一男"
+    assert captured["agent_name"] == "陈永辉"
+    assert captured["handler_name"] == "王艳"
     assert captured["policy_email"] == "bot@example.com"
     assert captured["postal_code"] == "423000"
     assert captured["mobile"] is None
@@ -153,3 +157,36 @@ def test_cli_bpic_motorcycle_draft_accepts_overrides(monkeypatch, capsys, tmp_pa
     assert captured["mobile"] == "13800138000"
     assert captured["include_accident"] is True
     assert captured["accident_amount"] == 300
+
+
+def test_cli_bpic_motorcycle_draft_uses_settings_for_agent_and_handler(monkeypatch, capsys, tmp_path: Path) -> None:
+    context = _FakeContext(tmp_path)
+    context.settings.bpic_motorcycle_agent_name = "陈永辉"
+    context.settings.bpic_motorcycle_handler_name = "王艳"
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(cli, "build_app_context", lambda env_file=None, echo_sql=False: context)
+
+    class _FakeAdapter:
+        @classmethod
+        def from_settings(cls, settings: object) -> "_FakeAdapter":
+            return cls()
+
+        def run_motorcycle_draft(self, **kwargs: object) -> dict[str, object]:
+            captured.update(kwargs)
+            return {
+                "status": "completed",
+                "summary": "ok",
+                "result_path": str(tmp_path / "draft-result.json"),
+                "resolved_inputs": {"policy_email": kwargs["policy_email"]},
+                "stages": [],
+            }
+
+    monkeypatch.setattr(cli, "BpicMotorAdapter", _FakeAdapter)
+
+    exit_code = cli.main(["bpic-run-motorcycle-draft", "--data-dir", "var/test-file"])
+
+    capsys.readouterr()
+    assert exit_code == 0
+    assert captured["agent_name"] == "陈永辉"
+    assert captured["handler_name"] == "王艳"

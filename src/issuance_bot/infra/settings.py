@@ -55,6 +55,8 @@ class AppSettings(BaseSettings):
     bpic_bootstrap_url: str | None = None
     bpic_username: str | None = None
     bpic_password: str | None = None
+    bpic_motorcycle_agent_name: str | None = None
+    bpic_motorcycle_handler_name: str | None = None
 
     sqlite_echo: bool = Field(default=False, exclude=True)
 
@@ -188,6 +190,8 @@ class AppSettings(BaseSettings):
             "bpic_base_url": self.bpic_base_url,
             "bpic_bootstrap_url": self.bpic_bootstrap_url,
             "bpic_username_configured": bool(self.bpic_username),
+            "bpic_motorcycle_agent_name": self.bpic_motorcycle_agent_name,
+            "bpic_motorcycle_handler_name": self.bpic_motorcycle_handler_name,
         }
 
 

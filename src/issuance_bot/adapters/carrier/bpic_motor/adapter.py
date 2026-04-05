@@ -50,8 +50,8 @@ BPIC_FIELD_CATALOG_SCENARIOS = (
 BPIC_MOTORCYCLE_TEST_DEFAULTS = {
     "policy_province": "湖南省",
     "department_name": "43100004--湖南郴州中心支公司直销业务二部",
-    "agent_name": "M430203000391--陈永辉",
-    "handler_name": "143049749--陈一男",
+    "agent_name": "陈永辉",
+    "handler_name": "王艳",
     "postal_code": "423000",
     "policy_city": "郴州市",
     "policy_county": "北湖区",
@@ -1643,7 +1643,7 @@ def _apply_bpic_handler_selection(
         requested_value=value,
         code_key="userCode",
         name_key="userName",
-        fallback_first=True,
+        fallback_first=not bool(requested_code or requested_name),
     )
     if selected_item is None:
         return {

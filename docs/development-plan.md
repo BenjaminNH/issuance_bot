@@ -401,6 +401,11 @@
   - 金额映射不再写死在代码里，改由配置文件驱动
   - 仓库提交 `config/bpic_motor_accident_products.example.json`
   - 本机真实覆盖配置建议放在 `config/bpic_motor_accident_products.local.json`
+- BPIC 摩托车草稿的“代理人/经纪人”“业务员”默认值已支持配置项：
+  - `ISSUANCE_BOT_BPIC_MOTORCYCLE_AGENT_NAME`
+  - `ISSUANCE_BOT_BPIC_MOTORCYCLE_HANDLER_NAME`
+  - 配置时可以只写姓名，不必手工维护“编号--姓名”完整串
+  - 若明确配置了人员但站点候选中不存在匹配项，当前直接报错，避免静默选错人
 
 当前命令入口：
 

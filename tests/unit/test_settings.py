@@ -76,6 +76,8 @@ def test_load_settings_uses_default_dotenv_when_present(tmp_path: Path, monkeypa
             [
                 "ISSUANCE_BOT_TENCENT_SECRET_ID=test-secret-id",
                 "ISSUANCE_BOT_TENCENT_SECRET_KEY=test-secret-key",
+                "ISSUANCE_BOT_BPIC_MOTORCYCLE_AGENT_NAME=陈永辉",
+                "ISSUANCE_BOT_BPIC_MOTORCYCLE_HANDLER_NAME=王艳",
             ]
         ),
         encoding="utf-8",
@@ -86,3 +88,16 @@ def test_load_settings_uses_default_dotenv_when_present(tmp_path: Path, monkeypa
 
     assert settings.tencent_secret_id == "test-secret-id"
     assert settings.tencent_secret_key == "test-secret-key"
+    assert settings.bpic_motorcycle_agent_name == "陈永辉"
+    assert settings.bpic_motorcycle_handler_name == "王艳"
+def test_summary_exposes_bpic_motorcycle_people_defaults() -> None:
+    settings = AppSettings(
+        bpic_motorcycle_agent_name="陈永辉",
+        bpic_motorcycle_handler_name="王艳",
+    )
+
+    summary = settings.summary()
+
+    assert summary["bpic_motorcycle_agent_name"] == "陈永辉"
+    assert summary["bpic_motorcycle_handler_name"] == "王艳"
+

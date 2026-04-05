@@ -545,13 +545,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     bpic_motorcycle_draft_parser.add_argument(
         "--agent",
-        default="M430203000391--陈永辉",
-        help="Agent or broker to select for the draft.",
+        default=None,
+        help="Agent or broker to select for the draft. Accepts plain name or code+name. Falls back to config and then built-in default.",
     )
     bpic_motorcycle_draft_parser.add_argument(
         "--handler",
-        default="143049749--陈一男",
-        help="Sales handler to select for the draft.",
+        default=None,
+        help="Sales handler to select for the draft. Accepts plain name or code+name. Falls back to config and then built-in default.",
     )
     bpic_motorcycle_draft_parser.add_argument(
         "--policy-email",
@@ -1299,13 +1299,23 @@ def main(argv: list[str] | None = None) -> int:
         context = build_app_context(env_file=env_file)
         context.initialize_storage()
         adapter = BpicMotorAdapter.from_settings(context.settings)
+        resolved_agent_name = (
+            str(args.agent).strip()
+            if args.agent is not None and str(args.agent).strip()
+            else str(getattr(context.settings, "bpic_motorcycle_agent_name", "") or "").strip() or "陈永辉"
+        )
+        resolved_handler_name = (
+            str(args.handler).strip()
+            if args.handler is not None and str(args.handler).strip()
+            else str(getattr(context.settings, "bpic_motorcycle_handler_name", "") or "").strip() or "王艳"
+        )
         print("正在执行 BPIC 摩托车录单草稿。", flush=True)
         result = adapter.run_motorcycle_draft(
             data_dir=Path(args.data_dir).resolve(),
             headless=not bool(args.visible),
             department_name=str(args.department),
-            agent_name=str(args.agent),
-            handler_name=str(args.handler),
+            agent_name=resolved_agent_name,
+            handler_name=resolved_handler_name,
             policy_email=str(args.policy_email or getattr(context.settings, "gmail_mailbox_address", "") or "").strip() or None,
             postal_code=str(args.postal_code),
             mobile=str(args.mobile).strip() if args.mobile else None,
