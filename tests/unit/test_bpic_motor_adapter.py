@@ -6,14 +6,18 @@ from playwright.sync_api import Error as PlaywrightError
 
 from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     BpicMotorAdapter,
+    _attempt_bpic_premium_calculation,
     _analyze_storage_state_dependencies,
     _build_qr_share_image,
+    _capture_bpic_calculation_feedback,
     _choose_identify_detail_candidate,
+    _classify_motorcycle_license_category,
     _classify_page_state,
     _handle_shared_account_modal,
     _load_bpic_accident_product_catalog,
     _login_page_state,
     _matches_bpic_lookup_text,
+    _normalize_motorcycle_vehicle_profile,
     _parse_bpic_lookup_value,
     _resolve_bpic_accident_package,
     _ensure_typeahead_value,
@@ -103,7 +107,7 @@ def test_bpic_motor_adapter_preparation_requires_core_materials() -> None:
     )
 
     assert preparation.status == "missing_case_fields"
-    assert preparation.missing_case_fields == ["vehicle_license"]
+    assert preparation.missing_case_fields == ["vehicle_license|vehicle_certificate"]
 
 
 def test_bpic_motor_adapter_preparation_is_ready_when_core_materials_exist() -> None:
@@ -114,6 +118,58 @@ def test_bpic_motor_adapter_preparation_is_ready_when_core_materials_exist() -> 
     )
 
     assert preparation.status == "ready"
+
+
+def test_classify_motorcycle_license_category_identifies_light_motorcycle_from_vehicle_model() -> None:
+    classification = _classify_motorcycle_license_category(vehicle_model="爱玛AM800DQT-14G电动两轮轻便摩托车")
+
+    assert classification["vehicle_class"] == "light_motorcycle"
+    assert classification["license_category_code"] == "M22"
+    assert classification["plate_type_label"] == "08-轻便摩托车号牌"
+    assert classification["plate_color_label"] == "蓝"
+    assert classification["vehicle_class_source"] == "vehicle_model"
+
+
+def test_classify_motorcycle_license_category_prefers_explicit_m21_signal() -> None:
+    classification = _classify_motorcycle_license_category(
+        license_category_code="M21",
+        vehicle_model="某品牌电动两轮轻便摩托车",
+    )
+
+    assert classification["vehicle_class"] == "ordinary_motorcycle"
+    assert classification["license_category_code"] == "M21"
+    assert classification["plate_type_label"] == "07-两、三轮摩托车号牌"
+    assert classification["plate_color_label"] == "黄"
+    assert classification["vehicle_class_source"] == "license_category_code"
+
+
+def test_classify_motorcycle_license_category_defaults_plain_two_wheel_model_to_ordinary() -> None:
+    classification = _classify_motorcycle_license_category(vehicle_model="九号JH10000DT-2电动两轮摩托车")
+
+    assert classification["vehicle_class"] == "ordinary_motorcycle"
+    assert classification["license_category_code"] == "M21"
+    assert classification["vehicle_class_source"] == "vehicle_model"
+
+
+def test_normalize_motorcycle_vehicle_profile_prefers_jingyou_page_category_over_profile_hint() -> None:
+    normalized = _normalize_motorcycle_vehicle_profile(
+        vehicle_doc_type="vehicle_certificate",
+        vehicle_profile={
+            "vehicle_model": "某品牌电动两轮摩托车",
+            "license_category_code": "M21",
+            "license_category_display": "普通二轮摩托车",
+        },
+        key_fields={
+            "vehicle_model": "某品牌电动两轮轻便摩托车",
+            "license_category": "M22轻便二轮摩托车",
+            "vehicle_type_tax": "M22轻便二轮摩托车",
+        },
+    )
+
+    assert normalized["vehicle_class"] == "light_motorcycle"
+    assert normalized["license_category_code"] == "M22"
+    assert normalized["plate_color_label"] == "蓝"
+    assert normalized["plate_type_label"] == "08-轻便摩托车号牌"
 
 
 def test_bpic_motor_adapter_submit_underwriting_returns_not_implemented_after_readiness() -> None:
@@ -900,6 +956,67 @@ def test_capture_bpic_submit_modal_state_reads_success_modal() -> None:
     assert result["order_no"] == "T202604050001"
 
 
+def test_capture_bpic_calculation_feedback_flags_duplicate_hint() -> None:
+    class _Body:
+        def inner_text(self, timeout: int | None = None) -> str:
+            return "重复投保提示 该车辆已投保"
+
+    class _Page:
+        def locator(self, selector: str) -> _Body:
+            assert selector == "body"
+            return _Body()
+
+        def evaluate(self, script: str) -> str:
+            if "submit_display_mode" in script:
+                return (
+                    '{"submit_flag":"","submit_display_mode":"",'
+                    '"order_no":"","confirm_button_visible":false,'
+                    '"body_has_order_label":false,"body_has_success_label":false}'
+                )
+            raise AssertionError("unexpected script")
+
+    result = _capture_bpic_calculation_feedback(
+        _Page(),
+        dialogs=[{"type": "alert", "message": "重复投保，系统已存在保单"}],
+        dialog_start_index=0,
+    )
+
+    assert result["outcome"] == "duplicate_hint"
+    assert result["likely_data_correct"] is True
+    assert result["possible_duplicate_hint"] is True
+    assert any("重复投保" in item for item in result["duplicate_hint_texts"])
+
+
+def test_capture_bpic_calculation_feedback_collects_validation_feedback() -> None:
+    class _Body:
+        def inner_text(self, timeout: int | None = None) -> str:
+            return "投保人邮箱不能为空"
+
+    class _Page:
+        def locator(self, selector: str) -> _Body:
+            assert selector == "body"
+            return _Body()
+
+        def evaluate(self, script: str) -> str:
+            if "submit_display_mode" in script:
+                return (
+                    '{"submit_flag":"","submit_display_mode":"",'
+                    '"order_no":"","confirm_button_visible":false,'
+                    '"body_has_order_label":false,"body_has_success_label":false}'
+                )
+            raise AssertionError("unexpected script")
+
+    result = _capture_bpic_calculation_feedback(
+        _Page(),
+        dialogs=[],
+        dialog_start_index=0,
+    )
+
+    assert result["outcome"] == "validation_feedback"
+    assert result["likely_data_correct"] is False
+    assert "投保人邮箱不能为空" in result["validation_feedback_texts"]
+
+
 def test_wait_for_bpic_save_success_accepts_submit_modal_success() -> None:
     class _Body:
         def inner_text(self, timeout: int | None = None) -> str:
@@ -964,6 +1081,145 @@ def test_wait_for_bpic_save_success_accepts_order_number_modal_without_scope_fla
     assert result["ok"] is True
     assert result["reason"] == "submit_modal_order_success"
     assert result["modal_state"]["order_no"] == "O431003302026015308"
+
+
+def test_attempt_bpic_premium_calculation_skips_when_button_not_ready(monkeypatch) -> None:
+    class _Button:
+        def click(self) -> None:
+            raise AssertionError("calculate button should not be clicked when state is not ready")
+
+    class _Locator:
+        @property
+        def first(self) -> _Button:
+            return _Button()
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "button[ng-click='calculate();queryQuoteList()']"
+            return _Locator()
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_calculation_state",
+        lambda page: {"calculate_disabled": True, "calculate_overlay_visible": True, "is_calculate": False},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._collect_visible_warning_lines",
+        lambda page: ["商业险未勾选，无法计算"],
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_submit_modal_state",
+        lambda page: {},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._page_text_sample",
+        lambda page, limit=1000: "计算保费按钮不可用",
+    )
+
+    result = _attempt_bpic_premium_calculation(_Page(), dialogs=[], dialog_start_index=0)
+
+    assert result["attempted"] is False
+    assert result["reason"] == "calculate_not_ready"
+    assert result["warnings"] == ["商业险未勾选，无法计算"]
+
+
+def test_attempt_bpic_premium_calculation_clicks_and_captures_warning_feedback(monkeypatch) -> None:
+    state_calls = iter(
+        [
+            {"calculate_disabled": False, "calculate_overlay_visible": False, "is_calculate": False},
+            {"calculate_disabled": False, "calculate_overlay_visible": False, "is_calculate": False},
+        ]
+    )
+
+    class _Button:
+        def click(self) -> None:
+            return None
+
+    class _Locator:
+        @property
+        def first(self) -> _Button:
+            return _Button()
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "button[ng-click='calculate();queryQuoteList()']"
+            return _Locator()
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_calculation_state",
+        lambda page: next(state_calls),
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._collect_visible_warning_lines",
+        lambda page: ["重复投保提示"],
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_submit_modal_state",
+        lambda page: {},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._page_text_sample",
+        lambda page, limit=1000: "重复投保提示",
+    )
+
+    result = _attempt_bpic_premium_calculation(_Page(), dialogs=[], dialog_start_index=0, timeout_ms=1000)
+
+    assert result["attempted"] is True
+    assert result["clicked"] is True
+    assert result["reason"] == "warning_feedback"
+    assert result["warnings"] == ["重复投保提示"]
+
+
+def test_attempt_bpic_premium_calculation_waits_until_timeout_when_still_calculating(monkeypatch) -> None:
+    state_calls = iter(
+        [
+            {"calculate_disabled": False, "calculate_overlay_visible": False, "is_calculate": False},
+            {"calculate_disabled": False, "calculate_overlay_visible": False, "is_calculate": False},
+        ]
+    )
+
+    class _Button:
+        def click(self) -> None:
+            return None
+
+    class _Locator:
+        @property
+        def first(self) -> _Button:
+            return _Button()
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "button[ng-click='calculate();queryQuoteList()']"
+            return _Locator()
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_calculation_state",
+        lambda page: next(state_calls),
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._collect_visible_warning_lines",
+        lambda page: [],
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_submit_modal_state",
+        lambda page: {},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._page_text_sample",
+        lambda page, limit=1000: "保费计算\n正在努力计算保费...",
+    )
+
+    result = _attempt_bpic_premium_calculation(_Page(), dialogs=[], dialog_start_index=0, timeout_ms=1000)
+
+    assert result["attempted"] is True
+    assert result["clicked"] is True
+    assert result["reason"] == "timeout_waiting_final_feedback"
+    assert result["feedback"]["outcome"] == "calculating_in_progress"
 
 
 def test_wait_for_bpic_saveall_page_detects_ready_form() -> None:

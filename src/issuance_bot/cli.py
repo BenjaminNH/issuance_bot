@@ -526,7 +526,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     bpic_motorcycle_draft_parser = subparsers.add_parser(
         "bpic-run-motorcycle-draft",
-        help="Run the BPIC motorcycle draft entry flow with local sample materials and stop before premium calculation or submission.",
+        help="Run the BPIC motorcycle draft entry flow with local sample materials, calculate premium once, wait for final feedback, and stop before submission.",
     )
     bpic_motorcycle_draft_parser.add_argument(
         "--data-dir",

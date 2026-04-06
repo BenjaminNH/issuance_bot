@@ -62,6 +62,18 @@ issuance-bot --env-file .env.local show-settings
 6. `bpic-probe-motorcycle-prefill [--data-dir var/test-file] [--visible] [--upload-order vehicle_then_id|id_then_vehicle]`
 7. `bpic-run-motorcycle-draft [--data-dir var/test-file] [--visible] [--department <name>] [--agent <name>] [--handler <name>] [--policy-email <mail>] [--postal-code 423000] [--mobile <number>] [--include-accident] [--accident-amount <amount>]`
 
+当前 `bpic-run-motorcycle-draft` 的实际行为：
+
+- 会打开 BPIC `proposalnew` 页面并完成摩托车草稿录入
+- 会按当前实现完成材料上传 / 手填 / 精友车型应用
+- 会点击一次“计算保费”，并等待到明确终态
+- 终态可能是：
+  - 重复投保 / 已存在订单提示
+  - 页面校验错误提示
+  - 已拿到单号或其他可视为录入正确的反馈
+  - 超时仍未拿到终态反馈
+- 当前不会自动提交核保
+
 ## 4. BPIC 意外险配置约定
 
 BPIC 摩托车意外险现在采用“默认金额 + 配置映射表”：
@@ -89,8 +101,22 @@ BPIC 摩托车意外险现在采用“默认金额 + 配置映射表”：
 
 ```powershell
 issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident
-issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident --accident-amount 300
+issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident --accident-amount 200
 ```
+
+可见浏览器示例：
+
+```powershell
+python -m issuance_bot.cli bpic-run-motorcycle-draft --data-dir var\test-file\行驶证电动摩托 --visible --include-accident
+python -m issuance_bot.cli bpic-run-motorcycle-draft --data-dir var\test-file\行驶证电动摩托 --visible --include-accident --accident-amount 200
+```
+
+当前仓库内意外险配置样例：
+
+- `config/bpic_motor_accident_products.example.json` 的默认档位是 `200`
+- `300` 档当前在示例文件里是 `enabled=false`
+- 所以如果你只是想“加意外险”，最稳的命令是直接传 `--include-accident`
+- 如果你要显式指定金额，当前优先用 `--accident-amount 200`
 
 ## 5. BPIC 基本信息人员配置
 

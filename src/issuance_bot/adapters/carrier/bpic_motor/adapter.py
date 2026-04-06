@@ -26,12 +26,10 @@ from issuance_bot.infra.db.models import IssuanceCase
 from issuance_bot.infra.settings import AppSettings
 
 
-BPIC_REQUIRED_CASE_FIELDS = (
-    "id_card",
-    "vehicle_license",
-)
+BPIC_ACCEPTED_VEHICLE_MATERIALS = ("vehicle_license", "vehicle_certificate")
 HK_TZ = timezone(timedelta(hours=8))
 AUTH_ARTIFACT_TOKENS = ("auth", "token", "session", "login", "ticket", "sso", "jwt", "sid", "user")
+BPIC_CALCULATION_DUPLICATE_TOKENS = ("重复", "已投保", "已出单", "已承保", "已有保单", "已有报价单")
 SHARED_ACCOUNT_MODAL_TOKENS = (
     "该账号已登陆",
     "该账号已登录",
@@ -1139,6 +1137,27 @@ def _capture_bpic_submit_modal_state(page: Page) -> dict[str, Any]:
     except json.JSONDecodeError:
         return {}
     return result if isinstance(result, dict) else {}
+
+
+def _capture_bpic_visible_modal_text(page: Page) -> str:
+    modal_selectors = (".queue-modal-window", ".modal-dialog", ".modal", "[role='dialog']")
+    for selector in modal_selectors:
+        locator = page.locator(selector)
+        try:
+            count = locator.count()
+        except PlaywrightError:
+            continue
+        for index in range(count):
+            candidate = locator.nth(index)
+            try:
+                if not candidate.is_visible():
+                    continue
+                text = candidate.inner_text().strip()
+            except PlaywrightError:
+                continue
+            if text:
+                return text[:2000]
+    return ""
 
 
 def _wait_for_bpic_save_success(
@@ -2249,11 +2268,586 @@ def _capture_bpic_calculation_state(page: Page) -> dict[str, Any]:
     return result if isinstance(result, dict) else {}
 
 
+def _capture_bpic_calculation_feedback(
+    page: Page,
+    *,
+    dialogs: list[dict[str, Any]],
+    dialog_start_index: int,
+) -> dict[str, Any]:
+    page_text = _page_text_sample(page, limit=3000)
+    warnings = _collect_visible_warning_lines(page)
+    modal_state = _capture_bpic_submit_modal_state(page)
+    new_dialogs = [dict(item) for item in dialogs[dialog_start_index:]]
+
+    duplicate_hint_texts: list[str] = []
+    validation_feedback_texts: list[str] = []
+
+    for dialog in new_dialogs:
+        message = str(dialog.get("message") or "").strip()
+        if not message:
+            continue
+        if any(token in message for token in BPIC_CALCULATION_DUPLICATE_TOKENS):
+            duplicate_hint_texts.append(message)
+        else:
+            validation_feedback_texts.append(message)
+
+    for warning in warnings:
+        if any(token in warning for token in BPIC_CALCULATION_DUPLICATE_TOKENS):
+            if warning not in duplicate_hint_texts:
+                duplicate_hint_texts.append(warning)
+        elif warning not in validation_feedback_texts:
+            validation_feedback_texts.append(warning)
+
+    for line in page_text.splitlines():
+        candidate = line.strip()
+        if not candidate:
+            continue
+        if any(token in candidate for token in BPIC_CALCULATION_DUPLICATE_TOKENS):
+            if candidate not in duplicate_hint_texts:
+                duplicate_hint_texts.append(candidate)
+
+    has_order_no = bool(str(modal_state.get("order_no") or "").strip())
+    possible_duplicate_hint = bool(duplicate_hint_texts)
+    likely_data_correct = bool(possible_duplicate_hint or has_order_no)
+    calculating_in_progress = "正在努力计算保费" in page_text or "努力计算保费" in page_text
+
+    if possible_duplicate_hint:
+        outcome = "duplicate_hint"
+    elif validation_feedback_texts:
+        outcome = "validation_feedback"
+    elif has_order_no:
+        outcome = "order_hint"
+    elif calculating_in_progress:
+        outcome = "calculating_in_progress"
+    else:
+        outcome = "no_feedback"
+
+    return {
+        "outcome": outcome,
+        "likely_data_correct": likely_data_correct,
+        "possible_duplicate_hint": possible_duplicate_hint,
+        "duplicate_hint_texts": duplicate_hint_texts[:20],
+        "validation_feedback_texts": validation_feedback_texts[:20],
+        "new_dialogs": new_dialogs,
+        "warnings": warnings,
+        "modal_state": modal_state,
+        "page_text_sample": page_text,
+        "has_order_no": has_order_no,
+        "calculating_in_progress": calculating_in_progress,
+    }
+
+
+def _attempt_bpic_premium_calculation(
+    page: Page,
+    *,
+    dialogs: list[dict[str, Any]],
+    dialog_start_index: int,
+    timeout_ms: int = 8000,
+) -> dict[str, Any]:
+    calculate_selector = "button[ng-click='calculate();queryQuoteList()']"
+    before_state = _capture_bpic_calculation_state(page)
+    warnings = _collect_visible_warning_lines(page)
+    modal_state = _capture_bpic_submit_modal_state(page)
+    page_text_sample = _page_text_sample(page, limit=1000)
+
+    if bool(before_state.get("calculate_disabled")) or bool(before_state.get("calculate_overlay_visible")):
+        return {
+            "attempted": False,
+            "clicked": False,
+            "reason": "calculate_not_ready",
+            "before_state": before_state,
+            "after_state": before_state,
+            "warnings": warnings,
+            "modal_state": modal_state,
+            "page_text_sample": page_text_sample,
+            "feedback": {
+                "outcome": "not_ready",
+                "warnings": warnings,
+                "modal_state": modal_state,
+                "page_text_sample": page_text_sample,
+            },
+        }
+
+    try:
+        page.locator(calculate_selector).first.click()
+    except PlaywrightError as exc:
+        return {
+            "attempted": True,
+            "clicked": False,
+            "reason": "calculate_click_failed",
+            "before_state": before_state,
+            "after_state": before_state,
+            "warnings": warnings,
+            "modal_state": modal_state,
+            "page_text_sample": page_text_sample,
+            "error": str(exc),
+        }
+
+    wait_rounds = max(1, int(timeout_ms / 1000))
+    after_state = before_state
+    feedback: dict[str, Any] = {
+        "outcome": "no_feedback",
+        "warnings": [],
+        "modal_state": {},
+        "page_text_sample": "",
+    }
+    reason = "timeout_waiting_final_feedback"
+    for _ in range(wait_rounds):
+        page.wait_for_timeout(1000)
+        after_state = _capture_bpic_calculation_state(page)
+        feedback = _capture_bpic_calculation_feedback(
+            page,
+            dialogs=dialogs,
+            dialog_start_index=dialog_start_index,
+        )
+        if feedback["outcome"] in {"duplicate_hint", "validation_feedback"}:
+            reason = "warning_feedback"
+            break
+        if feedback["outcome"] == "order_hint":
+            reason = "order_hint"
+            break
+        if bool(after_state.get("is_calculate")):
+            reason = "calculated"
+            break
+        if feedback["outcome"] == "calculating_in_progress":
+            continue
+        if feedback["outcome"] == "no_feedback":
+            continue
+
+    return {
+        "attempted": True,
+        "clicked": True,
+        "reason": reason,
+        "before_state": before_state,
+        "after_state": after_state,
+        "warnings": feedback.get("warnings") or [],
+        "modal_state": feedback.get("modal_state") or {},
+        "page_text_sample": feedback.get("page_text_sample") or "",
+        "feedback": feedback,
+    }
+
+
 def _infer_motorcycle_energy_label(vehicle_model: str | None) -> str:
     model = (vehicle_model or "").strip()
     if "电" in model:
         return "1-纯电动"
     return "0-燃油"
+
+
+def _resolve_motorcycle_energy_label(
+    *,
+    fuel_type: str | None,
+    vehicle_model: str | None,
+) -> str:
+    normalized_fuel_type = _normalized_text(fuel_type)
+    if normalized_fuel_type:
+        lowered_fuel_type = normalized_fuel_type.lower()
+        if any(token in normalized_fuel_type for token in ("电", "纯电", "新能源")) or lowered_fuel_type in {
+            "electric",
+            "ev",
+            "bev",
+        }:
+            return "1-纯电动"
+        return "0-燃油"
+    return _infer_motorcycle_energy_label(vehicle_model)
+
+
+def _classify_motorcycle_license_category(
+    *,
+    license_category_code: str | None = None,
+    license_category_text: str | None = None,
+    vehicle_type_tax: str | None = None,
+    vehicle_model: str | None = None,
+) -> dict[str, str]:
+    def _classified_result(*, source: str, vehicle_class: str) -> dict[str, str]:
+        if vehicle_class == "light_motorcycle":
+            return {
+                "vehicle_class": "light_motorcycle",
+                "vehicle_class_display": "轻便二轮摩托车",
+                "license_category_code": "M22",
+                "license_category_label": "M22轻便二轮摩托车",
+                "plate_color_label": "蓝",
+                "plate_type_label": "08-轻便摩托车号牌",
+                "vehicle_class_source": source,
+            }
+        return {
+            "vehicle_class": "ordinary_motorcycle",
+            "vehicle_class_display": "普通二轮摩托车",
+            "license_category_code": "M21",
+            "license_category_label": "M21普通二轮摩托车",
+            "plate_color_label": "黄",
+            "plate_type_label": "07-两、三轮摩托车号牌",
+            "vehicle_class_source": source,
+        }
+
+    normalized_license_code = _normalized_text(license_category_code).upper()
+    if "M22" in normalized_license_code:
+        return _classified_result(source="license_category_code", vehicle_class="light_motorcycle")
+    if "M21" in normalized_license_code:
+        return _classified_result(source="license_category_code", vehicle_class="ordinary_motorcycle")
+
+    for source, raw_value in (
+        ("license_category_text", license_category_text),
+        ("vehicle_type_tax", vehicle_type_tax),
+        ("vehicle_model", vehicle_model),
+    ):
+        normalized = _normalized_text(raw_value)
+        if not normalized:
+            continue
+        compact = normalized.replace(" ", "").upper()
+        if "M22" in compact or "轻便" in normalized:
+            return _classified_result(source=source, vehicle_class="light_motorcycle")
+        if "M21" in compact or "普通二轮" in normalized or "普通摩托" in normalized:
+            return _classified_result(source=source, vehicle_class="ordinary_motorcycle")
+        if any(token in normalized for token in ("二轮摩托车", "两轮摩托车", "三轮摩托车", "侧三轮摩托车", "摩托车")):
+            return _classified_result(source=source, vehicle_class="ordinary_motorcycle")
+
+    return {
+        "vehicle_class": "unknown",
+        "vehicle_class_display": "",
+        "license_category_code": "",
+        "license_category_label": "",
+        "plate_color_label": "",
+        "plate_type_label": "",
+        "vehicle_class_source": "",
+    }
+
+
+def _find_existing_file(data_dir: Path, candidates: tuple[str, ...]) -> Path | None:
+    for candidate in candidates:
+        candidate_path = data_dir / candidate
+        if candidate_path.exists():
+            return candidate_path.resolve()
+    return None
+
+
+def _load_json_file(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _load_motorcycle_draft_vehicle_profile(data_dir: Path) -> tuple[dict[str, Any], str | None]:
+    for candidate in ("vehicle_profile.json", "draft_vehicle_profile.json", "draft_inputs.json"):
+        candidate_path = data_dir / candidate
+        if not candidate_path.exists():
+            continue
+        payload = _load_json_file(candidate_path)
+        if not payload:
+            continue
+        if isinstance(payload.get("vehicle_profile"), dict):
+            return dict(payload["vehicle_profile"]), str(candidate_path.resolve())
+        return dict(payload), str(candidate_path.resolve())
+    return {}, None
+
+
+def _resolve_motorcycle_draft_inputs(data_dir: Path) -> dict[str, Any]:
+    resolved_data_dir = data_dir.resolve()
+    id_card_front_path = _find_existing_file(
+        resolved_data_dir,
+        ("身份证人像.jpg", "身份证正面.jpg", "身份证.jpg"),
+    )
+    vehicle_license_path = _find_existing_file(
+        resolved_data_dir,
+        ("行驶证.jpg", "行驶证主页.jpg"),
+    )
+    vehicle_certificate_path = _find_existing_file(
+        resolved_data_dir,
+        ("合格证.jpg", "机动车合格证.jpg"),
+    )
+    vehicle_profile, profile_path = _load_motorcycle_draft_vehicle_profile(resolved_data_dir)
+
+    if vehicle_certificate_path is not None and vehicle_license_path is None:
+        vehicle_doc_type = "vehicle_certificate"
+        vehicle_path = vehicle_certificate_path
+    elif vehicle_license_path is not None and vehicle_certificate_path is None:
+        vehicle_doc_type = "vehicle_license"
+        vehicle_path = vehicle_license_path
+    elif vehicle_license_path is not None and vehicle_certificate_path is not None:
+        # Prefer the existing registered-vehicle path when both documents are present.
+        vehicle_doc_type = "vehicle_license"
+        vehicle_path = vehicle_license_path
+    else:
+        vehicle_doc_type = None
+        vehicle_path = None
+
+    missing_files: list[str] = []
+    if id_card_front_path is None:
+        missing_files.append("身份证人像.jpg")
+    if vehicle_path is None:
+        missing_files.append("行驶证.jpg / 行驶证主页.jpg / 合格证.jpg")
+
+    return {
+        "data_dir": str(resolved_data_dir),
+        "id_card_front_path": id_card_front_path,
+        "vehicle_path": vehicle_path,
+        "vehicle_doc_type": vehicle_doc_type,
+        "vehicle_profile": vehicle_profile,
+        "vehicle_profile_path": profile_path,
+        "missing_files": missing_files,
+    }
+
+
+def _normalize_motorcycle_vehicle_profile(
+    *,
+    vehicle_doc_type: str,
+    vehicle_profile: dict[str, Any] | None,
+    key_fields: dict[str, Any] | None,
+) -> dict[str, Any]:
+    profile = dict(vehicle_profile or {})
+    stage_fields = dict(key_fields or {})
+    normalized: dict[str, Any] = {
+        "vehicle_doc_type": vehicle_doc_type,
+        "registration_state": "registered" if vehicle_doc_type == "vehicle_license" else "unregistered",
+        "vehicle_model": str(profile.get("vehicle_model") or stage_fields.get("vehicle_model") or "").strip(),
+        "vin": str(profile.get("vin") or stage_fields.get("vin") or "").strip(),
+        "engine_number": str(profile.get("engine_number") or stage_fields.get("engine_no") or "").strip(),
+        "fuel_type": str(profile.get("fuel_type") or profile.get("fuel_type_display") or "").strip(),
+        "max_design_speed": str(profile.get("max_design_speed") or stage_fields.get("max_design_speed") or "").strip(),
+        "curb_weight": str(profile.get("curb_weight") or stage_fields.get("vehicle_unladen_mass") or "").strip(),
+        "register_date": str(profile.get("register_date") or stage_fields.get("register_date") or "").strip(),
+        "transfer_date": str(profile.get("transfer_date") or stage_fields.get("transfer_date") or "").strip(),
+        "manufacture_date": str(profile.get("manufacture_date") or "").strip(),
+        "plate_number": str(profile.get("plate_number") or stage_fields.get("plate_no") or "").strip(),
+    }
+    normalized["has_plate"] = bool(normalized["plate_number"]) and vehicle_doc_type != "vehicle_certificate"
+    if vehicle_doc_type == "vehicle_certificate":
+        normalized["plate_number"] = ""
+        normalized["has_plate"] = False
+
+    motorcycle_classification = _classify_motorcycle_license_category(
+        license_category_code=str(
+            stage_fields.get("license_category")
+            or stage_fields.get("vehicle_type_tax")
+            or profile.get("license_category_code")
+            or ""
+        ).strip(),
+        license_category_text=str(
+            stage_fields.get("license_category")
+            or stage_fields.get("vehicle_type_tax")
+            or profile.get("license_category_display")
+            or profile.get("vehicle_class_display")
+            or ""
+        ).strip(),
+        vehicle_type_tax=str(stage_fields.get("vehicle_type_tax") or "").strip(),
+        vehicle_model=str(normalized.get("vehicle_model") or "").strip(),
+    )
+    normalized.update(motorcycle_classification)
+    return normalized
+
+
+def _missing_bpic_motorcycle_materials(received_materials: list[str] | None) -> list[str]:
+    normalized_materials = {str(item).strip() for item in (received_materials or []) if str(item).strip()}
+    missing: list[str] = []
+    if "id_card" not in normalized_materials:
+        missing.append("id_card")
+    if not any(material in normalized_materials for material in BPIC_ACCEPTED_VEHICLE_MATERIALS):
+        missing.append("vehicle_license|vehicle_certificate")
+    return missing
+
+
+def _click_first_visible_button(root: Any, *, labels: tuple[str, ...], selector: str = "button, a, input[type='button']") -> dict[str, Any]:
+    locator = root.locator(selector)
+    try:
+        count = locator.count()
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "count_failed", "detail": str(exc)}
+    for index in range(count):
+        candidate = locator.nth(index)
+        try:
+            text = _normalized_text(candidate.inner_text())
+            visible = candidate.is_visible()
+        except PlaywrightError:
+            continue
+        if not visible:
+            continue
+        if labels and not any(label in text for label in labels):
+            continue
+        try:
+            candidate.click()
+        except PlaywrightError as exc:
+            return {"ok": False, "reason": "click_failed", "detail": str(exc), "label": text}
+        return {"ok": True, "label": text}
+    return {"ok": False, "reason": "button_not_found", "labels": list(labels)}
+
+
+def _apply_bpic_jingyou_vehicle_model(
+    page: Page,
+    *,
+    vehicle_model: str,
+    output_dir: Path,
+    stage_name: str,
+) -> dict[str, Any]:
+    target_model = _normalized_text(vehicle_model)
+    if not target_model:
+        return {"ok": False, "reason": "missing_vehicle_model"}
+
+    button_selector = "button[ng-click='searchCarModel()']"
+    button = page.locator(button_selector)
+    if button.count() <= 0:
+        return {"ok": False, "reason": "jingyou_button_not_found", "selector": button_selector}
+
+    try:
+        button.first.click()
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "jingyou_button_click_failed", "detail": str(exc), "selector": button_selector}
+
+    page.wait_for_timeout(1500)
+    modal_selector = ".modal-dialog:visible, .modal:visible, [role='dialog']:visible"
+    modal = page.locator(modal_selector).first
+    try:
+        if modal.count() <= 0:
+            return {"ok": False, "reason": "jingyou_modal_not_found", "selector": modal_selector}
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "jingyou_modal_check_failed", "detail": str(exc), "selector": modal_selector}
+
+    modal_screenshot_path = output_dir / f"{stage_name}_jingyou_modal.png"
+    modal_html_path = output_dir / f"{stage_name}_jingyou_modal.html"
+    try:
+        modal.screenshot(path=str(modal_screenshot_path))
+    except PlaywrightError:
+        pass
+    try:
+        modal_html_path.write_text(modal.inner_html(), encoding="utf-8")
+    except (OSError, PlaywrightError):
+        pass
+
+    search_attempts = (
+        {
+            "field_name": "model_name",
+            "selectors": (
+                "input[ng-model='queryModels.modelName']",
+                "input[placeholder*='车型名称']",
+                "input[ng-model*='model']",
+            ),
+        },
+        {
+            "field_name": "model_code",
+            "selectors": (
+                "input[ng-model='queryModels.carKind']",
+                "input[placeholder*='车型代码']",
+                "input[ng-model*='carKind']",
+            ),
+        },
+    )
+    attempt_results: list[dict[str, Any]] = []
+    for attempt in search_attempts:
+        for reset_selector in (
+            "input[ng-model='queryModels.modelName']",
+            "input[ng-model='queryModels.carKind']",
+            "input[ng-model='queryModels.searchCode']",
+            "input[ng-model='queryModels.factory']",
+        ):
+            reset_field = modal.locator(reset_selector)
+            try:
+                if reset_field.count() > 0 and reset_field.first.is_visible():
+                    reset_field.first.fill("")
+            except PlaywrightError:
+                continue
+
+        filled_selector: str | None = None
+        for selector in attempt["selectors"]:
+            field = modal.locator(selector)
+            try:
+                if field.count() <= 0 or not field.first.is_visible():
+                    continue
+                field.first.click()
+                field.first.fill("")
+                field.first.fill(target_model)
+                filled_selector = selector
+                break
+            except PlaywrightError:
+                continue
+        if filled_selector is None:
+            attempt_results.append(
+                {
+                    "field_name": attempt["field_name"],
+                    "ok": False,
+                    "reason": "input_not_found",
+                    "selector_candidates": list(attempt["selectors"]),
+                }
+            )
+            continue
+
+        page.wait_for_timeout(1000)
+        query_result = _click_first_visible_button(
+            modal,
+            labels=("查询", "搜索", "检索"),
+        )
+        if not query_result.get("ok"):
+            attempt_results.append(
+                {
+                    "field_name": attempt["field_name"],
+                    "ok": False,
+                    "reason": "query_button_not_found",
+                    "filled_selector": filled_selector,
+                    "query_result": query_result,
+                }
+            )
+            continue
+
+        page.wait_for_timeout(3500)
+        post_query_html_path = output_dir / f"{stage_name}_jingyou_{attempt['field_name']}_post_query.html"
+        post_query_screenshot_path = output_dir / f"{stage_name}_jingyou_{attempt['field_name']}_post_query.png"
+        try:
+            modal.screenshot(path=str(post_query_screenshot_path))
+        except PlaywrightError:
+            pass
+        try:
+            post_query_html_path.write_text(modal.inner_html(), encoding="utf-8")
+        except (OSError, PlaywrightError):
+            pass
+        try:
+            model_match = modal.get_by_text(target_model, exact=False)
+            if model_match.count() > 0 and model_match.first.is_visible():
+                model_match.first.click()
+                page.wait_for_timeout(500)
+        except PlaywrightError:
+            pass
+
+        apply_result = _click_first_visible_button(
+            modal,
+            labels=("应用", "确定", "确认"),
+        )
+        applied_value = _locator_input_value(page, "#brandName")
+        attempt_payload = {
+            "field_name": attempt["field_name"],
+            "filled_selector": filled_selector,
+            "query_result": query_result,
+            "apply_result": apply_result,
+            "applied_value": applied_value,
+            "post_query_html_path": str(post_query_html_path),
+            "post_query_screenshot_path": str(post_query_screenshot_path),
+        }
+        if apply_result.get("ok") and _normalized_text(applied_value):
+            return {
+                "ok": True,
+                "field_name": attempt["field_name"],
+                "filled_selector": filled_selector,
+                "query_result": query_result,
+                "apply_result": apply_result,
+                "applied_value": applied_value,
+                "attempt_results": attempt_results + [attempt_payload],
+                "modal_html_path": str(modal_html_path),
+                "modal_screenshot_path": str(modal_screenshot_path),
+            }
+        attempt_results.append(
+            {
+                **attempt_payload,
+                "ok": False,
+                "reason": "apply_not_completed",
+            }
+        )
+
+    return {
+        "ok": False,
+        "reason": "jingyou_apply_button_not_found",
+        "attempt_results": attempt_results,
+        "modal_html_path": str(modal_html_path),
+        "modal_screenshot_path": str(modal_screenshot_path),
+    }
 
 
 def _extract_control_label(control: Any) -> str | None:
@@ -2909,6 +3503,7 @@ class BpicMotorAdapter:
         qr_share_image_path = self.diagnostics_dir / "login-qr-share.png"
         bootstrap_state_path = self.diagnostics_dir / "login-bootstrap-state.json"
 
+        premium_calculation: dict[str, Any] | None = None
         with sync_playwright() as playwright:
             context = playwright.firefox.launch_persistent_context(
                 user_data_dir=str(self.browser_profile_dir),
@@ -3655,10 +4250,16 @@ class BpicMotorAdapter:
                 "top_bi": _locator_checked(page, "input[ng-model='infoToView.BIFlag']"),
                 "top_di": _locator_checked(page, "input[ng-model='infoToView.DIFlag']"),
                 "plate_no": _locator_input_value(page, "#inputPlateNo"),
+                "is_new_car": _locator_checked(page, "input[ng-model='proposal.insuredObject.policyCar.isNewCar']"),
                 "plate_color": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.plateColorCode']"),
+                "plate_type": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.plateType']"),
                 "vin": _locator_input_value(page, "input[ng-model='proposal.insuredObject.policyCar.VIN']"),
                 "engine_no": _locator_input_value(page, "input[ng-model='proposal.insuredObject.policyCar.engine']"),
                 "vehicle_model": _locator_input_value(page, "#brandName"),
+                "license_category": _locator_selected_text(
+                    page,
+                    "select[ng-model='proposal.insuredObject.policyCar.licenseCategory']",
+                ),
                 "usage_type": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.motorUsageTypeCode']"),
                 "main_car_kind": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.mainCarKindCode']"),
                 "motor_type": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.motorTypeCode']"),
@@ -4056,14 +4657,22 @@ class BpicMotorAdapter:
                 "missing_requirements": ["bpic_storage_state_path"],
             }
 
-        resolved_data_dir = Path(data_dir).resolve()
-        vehicle_path = resolved_data_dir / "行驶证.jpg"
-        id_card_front_path = resolved_data_dir / "身份证人像.jpg"
-        missing_files = [str(path) for path in (vehicle_path, id_card_front_path) if not path.exists()]
+        resolved_inputs = _resolve_motorcycle_draft_inputs(Path(data_dir))
+        resolved_data_dir = Path(str(resolved_inputs["data_dir"]))
+        vehicle_path = resolved_inputs.get("vehicle_path")
+        id_card_front_path = resolved_inputs.get("id_card_front_path")
+        vehicle_doc_type = str(resolved_inputs.get("vehicle_doc_type") or "").strip() or None
+        vehicle_profile = (
+            dict(resolved_inputs.get("vehicle_profile"))
+            if isinstance(resolved_inputs.get("vehicle_profile"), dict)
+            else {}
+        )
+        vehicle_profile_path = str(resolved_inputs.get("vehicle_profile_path") or "").strip() or None
+        missing_files = list(resolved_inputs.get("missing_files") or [])
         if missing_files:
             return {
                 "status": "missing_files",
-                "summary": "BPIC motorcycle draft automation requires 行驶证.jpg and 身份证人像.jpg.",
+                "summary": "BPIC motorcycle draft automation requires 身份证人像 and one vehicle document.",
                 "missing_files": missing_files,
             }
 
@@ -4135,21 +4744,191 @@ class BpicMotorAdapter:
                     )
 
                     steps.extend(self._apply_field_catalog_scenario(page, "motorcycle_personal_agent"))
+                    steps.append(
+                        {
+                            "action": "field_catalog_notice",
+                            "description": "proposalnew field catalog was reconstructed and is treated as a hint only; selector decisions must be verified from live HTML diagnostics.",
+                            "applied": False,
+                            "field_catalog_path": str(
+                                (
+                                    self.diagnostics_dir
+                                    / "field_catalog"
+                                    / "proposalnew-field-catalog-20260327-212708.json"
+                                ).resolve()
+                            ),
+                        }
+                    )
 
                     stages.append(self._capture_motorcycle_draft_stage(page, output_dir=output_dir, stage_name="before_upload"))
 
+                    assert id_card_front_path is not None
                     page.locator("#OCRPolicyHolder").set_input_files(str(id_card_front_path))
                     page.wait_for_timeout(8000)
                     stages.append(self._capture_motorcycle_draft_stage(page, output_dir=output_dir, stage_name="after_id_card_upload"))
 
-                    page.locator("#OCRVehicle").set_input_files(str(vehicle_path))
-                    page.wait_for_timeout(8000)
-                    stages.append(self._capture_motorcycle_draft_stage(page, output_dir=output_dir, stage_name="after_vehicle_upload"))
+                    if vehicle_doc_type == "vehicle_license":
+                        assert vehicle_path is not None
+                        page.locator("#OCRVehicle").set_input_files(str(vehicle_path))
+                        page.wait_for_timeout(8000)
+                        stages.append(
+                            self._capture_motorcycle_draft_stage(
+                                page,
+                                output_dir=output_dir,
+                                stage_name="after_vehicle_upload",
+                            )
+                        )
+                    else:
+                        manual_vehicle_profile = _normalize_motorcycle_vehicle_profile(
+                            vehicle_doc_type="vehicle_certificate",
+                            vehicle_profile=vehicle_profile,
+                            key_fields=None,
+                        )
+                        required_manual_fields = [
+                            field_name
+                            for field_name in ("vehicle_model", "vin", "engine_number")
+                            if not str(manual_vehicle_profile.get(field_name) or "").strip()
+                        ]
+                        if required_manual_fields:
+                            return {
+                                "status": "missing_runtime_values",
+                                "summary": "BPIC motorcycle draft automation needs vehicle_profile sidecar data for vehicle-certificate flows.",
+                                "missing_runtime_fields": required_manual_fields,
+                                "vehicle_doc_type": vehicle_doc_type,
+                                "vehicle_profile_path": vehicle_profile_path,
+                                "result_path": str(output_dir / "draft-result.json"),
+                                "output_dir": str(output_dir),
+                                "stages": stages,
+                                "dialogs": dialogs,
+                            }
+
+                        new_car_result = _set_checkbox_state(
+                            page,
+                            "input[ng-model='proposal.insuredObject.policyCar.isNewCar']",
+                            checked=True,
+                            wait_ms=1200,
+                        )
+                        steps.append(
+                            {
+                                "action": "set_checkbox",
+                                "selector": "input[ng-model='proposal.insuredObject.policyCar.isNewCar']",
+                                "checked": True,
+                                "description": "新车场景勾选未上牌",
+                                "applied": new_car_result,
+                            }
+                        )
+                        if not new_car_result:
+                            return {
+                                "status": "automation_failed",
+                                "summary": "BPIC motorcycle draft automation could not mark the vehicle as 未上牌.",
+                                "vehicle_doc_type": vehicle_doc_type,
+                                "result_path": str(output_dir / "draft-result.json"),
+                                "output_dir": str(output_dir),
+                                "steps": steps,
+                                "stages": stages,
+                                "dialogs": dialogs,
+                            }
+
+                        manual_input_operations = (
+                            ("input[ng-model='proposal.insuredObject.policyCar.VIN']", str(manual_vehicle_profile["vin"]), "车架号"),
+                            ("input[ng-model='proposal.insuredObject.policyCar.engine']", str(manual_vehicle_profile["engine_number"]), "发动机号"),
+                        )
+                        for selector, value, description in manual_input_operations:
+                            applied = _set_input_value(page, selector, value)
+                            steps.append(
+                                {
+                                    "action": "set_input",
+                                    "selector": selector,
+                                    "value": value,
+                                    "description": description,
+                                    "applied": applied,
+                                }
+                            )
+                            if not applied:
+                                return {
+                                    "status": "automation_failed",
+                                    "summary": f"BPIC motorcycle draft automation failed while filling {description}.",
+                                    "vehicle_doc_type": vehicle_doc_type,
+                                    "result_path": str(output_dir / "draft-result.json"),
+                                    "output_dir": str(output_dir),
+                                    "steps": steps,
+                                    "stages": stages,
+                                    "dialogs": dialogs,
+                                }
+
+                        jingyou_result = _apply_bpic_jingyou_vehicle_model(
+                            page,
+                            vehicle_model=str(manual_vehicle_profile["vehicle_model"]),
+                            output_dir=output_dir,
+                            stage_name="after_id_card_upload",
+                        )
+                        steps.append(
+                            {
+                                "action": "jingyou_vehicle_model",
+                                "vehicle_model": str(manual_vehicle_profile["vehicle_model"]),
+                                "result": jingyou_result,
+                            }
+                        )
+                        if not jingyou_result.get("ok"):
+                            return {
+                                "status": "automation_failed",
+                                "summary": "BPIC motorcycle draft automation could not apply the 精友车型 lookup flow.",
+                                "vehicle_doc_type": vehicle_doc_type,
+                                "vehicle_profile_path": vehicle_profile_path,
+                                "result_path": str(output_dir / "draft-result.json"),
+                                "output_dir": str(output_dir),
+                                "steps": steps,
+                                "stages": stages,
+                                "dialogs": dialogs,
+                            }
+
+                        stages.append(
+                            self._capture_motorcycle_draft_stage(
+                                page,
+                                output_dir=output_dir,
+                                stage_name="after_vehicle_manual_fill",
+                            )
+                        )
 
                     last_stage = stages[-1]
                     key_fields = last_stage.get("key_fields", {}) if isinstance(last_stage, dict) else {}
                     if not isinstance(key_fields, dict):
                         key_fields = {}
+
+                    normalized_vehicle_profile = _normalize_motorcycle_vehicle_profile(
+                        vehicle_doc_type=vehicle_doc_type or "vehicle_license",
+                        vehicle_profile=vehicle_profile,
+                        key_fields=key_fields,
+                    )
+                    motorcycle_class = str(normalized_vehicle_profile.get("vehicle_class") or "").strip()
+                    resolved_plate_color_label = str(normalized_vehicle_profile.get("plate_color_label") or "").strip()
+                    resolved_plate_type_label = str(normalized_vehicle_profile.get("plate_type_label") or "").strip()
+                    resolved_license_category_label = str(
+                        normalized_vehicle_profile.get("license_category_label") or ""
+                    ).strip()
+                    steps.append(
+                        {
+                            "action": "resolve_motorcycle_classification",
+                            "result": {
+                                "vehicle_class": motorcycle_class,
+                                "vehicle_class_display": normalized_vehicle_profile.get("vehicle_class_display"),
+                                "license_category_code": normalized_vehicle_profile.get("license_category_code"),
+                                "license_category_label": resolved_license_category_label,
+                                "plate_color_label": resolved_plate_color_label,
+                                "plate_type_label": resolved_plate_type_label,
+                                "source": normalized_vehicle_profile.get("vehicle_class_source"),
+                            },
+                        }
+                    )
+                    if not all((motorcycle_class, resolved_plate_color_label, resolved_plate_type_label, resolved_license_category_label)):
+                        return {
+                            "status": "missing_runtime_values",
+                            "summary": "BPIC motorcycle draft automation could not determine whether the motorcycle is 轻便 or 普通 from the current materials.",
+                            "result_path": str(output_dir / "draft-result.json"),
+                            "output_dir": str(output_dir),
+                            "vehicle_profile": normalized_vehicle_profile,
+                            "stages": stages,
+                            "dialogs": dialogs,
+                        }
 
                     resolved_mobile = str(mobile or key_fields.get("policy_holder_phone") or "").strip() or None
                     resolved_policy_email = str(policy_email or key_fields.get("policy_holder_email") or key_fields.get("insured_email") or "").strip() or None
@@ -4173,9 +4952,12 @@ class BpicMotorAdapter:
                         }
 
                     resolved_postal_code = str(postal_code or key_fields.get("policy_holder_postal_code") or "").strip() or BPIC_MOTORCYCLE_TEST_DEFAULTS["postal_code"]
-                    resolved_energy_label = _infer_motorcycle_energy_label(str(key_fields.get("vehicle_model") or ""))
-                    register_date = str(key_fields.get("register_date") or "").strip() or None
-                    transfer_date = str(key_fields.get("transfer_date") or "").strip() or register_date
+                    resolved_energy_label = _resolve_motorcycle_energy_label(
+                        fuel_type=str(normalized_vehicle_profile.get("fuel_type") or ""),
+                        vehicle_model=str(normalized_vehicle_profile.get("vehicle_model") or key_fields.get("vehicle_model") or ""),
+                    )
+                    register_date = str(normalized_vehicle_profile.get("register_date") or "").strip() or None
+                    transfer_date = str(normalized_vehicle_profile.get("transfer_date") or "").strip() or register_date
 
                     steps.append(
                         {
@@ -4331,11 +5113,11 @@ class BpicMotorAdapter:
                     )
 
                     select_operations = (
-                        ("select[ng-model='proposal.insuredObject.policyCar.plateColorCode']", "其他", "号牌底色"),
+                        ("select[ng-model='proposal.insuredObject.policyCar.plateColorCode']", resolved_plate_color_label, "号牌底色"),
                         ("select[ng-model='proposal.insuredObject.policyCar.chgTypeFlag']", "非过户", "过户类别标识"),
-                        ("select[ng-model='proposal.insuredObject.policyCar.plateType']", "07-两、三轮摩托车号牌", "号牌种类代码"),
+                        ("select[ng-model='proposal.insuredObject.policyCar.plateType']", resolved_plate_type_label, "号牌种类代码"),
                         ("select[ng-model='proposal.insuredObject.simpleStadarCar.energyTypes']", resolved_energy_label, "能源（燃料）种类"),
-                        ("select[ng-model='proposal.insuredObject.policyCar.licenseCategory']", "M21普通二轮摩托车", "车辆类型描述"),
+                        ("select[ng-model='proposal.insuredObject.policyCar.licenseCategory']", resolved_license_category_label, "车辆类型描述"),
                         ("select[ng-model='proposal.insuredObject.policyCar.countryNature']", "B-国产", "A/B类"),
                         ("select[ng-model='proposal.insuredObject.policyCar.colorCode']", "其他", "车身颜色"),
                         ("select[ng-model='proposal.customer.policyHolder.appliInsuredRelation']", "01-本人", "投保人与被保险人关系"),
@@ -4381,7 +5163,11 @@ class BpicMotorAdapter:
                         ("input[ng-model='proposal.customer.policyHolder.mobile']", resolved_mobile, "投保人移动电话"),
                         ("input[ng-model='proposal.customer.policyHolder.postCode']", resolved_postal_code, "投保人邮政编码"),
                         ("input[ng-model='proposal.customer.policyHolder.email']", resolved_policy_email, "投保人电子邮箱"),
-                        ("input[ng-model='proposal.insuredObject.policyCar.maxDesignSpeed']", "25", "最高设计车速"),
+                        (
+                            "input[ng-model='proposal.insuredObject.policyCar.maxDesignSpeed']",
+                            str(normalized_vehicle_profile.get("max_design_speed") or "25"),
+                            "最高设计车速",
+                        ),
                         ("input[ng-model='CI.tax.taxPayerName']", str(key_fields.get("insured_name") or key_fields.get("policy_holder_name") or ""), "纳税人名称"),
                     )
                     for selector, value, description in input_operations:
@@ -4473,6 +5259,24 @@ class BpicMotorAdapter:
                             )
 
                     stages.append(self._capture_motorcycle_draft_stage(page, output_dir=output_dir, stage_name="draft_ready"))
+                    premium_calculation = _attempt_bpic_premium_calculation(
+                        page,
+                        dialogs=dialogs,
+                        dialog_start_index=len(dialogs),
+                    )
+                    steps.append(
+                        {
+                            "action": "calculate_premium",
+                            "result": premium_calculation,
+                        }
+                    )
+                    stages.append(
+                        self._capture_motorcycle_draft_stage(
+                            page,
+                            output_dir=output_dir,
+                            stage_name="after_premium_calculation_attempt",
+                        )
+                    )
                     wait_for_manual_close = not headless
                 finally:
                     if wait_for_manual_close:
@@ -4484,13 +5288,15 @@ class BpicMotorAdapter:
         result_path = output_dir / "draft-result.json"
         payload = {
             "status": "completed",
-            "summary": "BPIC motorcycle draft automation completed and stopped before premium calculation or submission.",
+            "summary": "BPIC motorcycle draft automation completed, attempted premium calculation, and stopped before submission.",
             "generated_at": datetime.now(HK_TZ).isoformat(),
             "carrier_code": self.carrier_code,
             "target_url": target_url,
             "data_dir": str(resolved_data_dir),
-            "vehicle_path": str(vehicle_path),
-            "id_card_front_path": str(id_card_front_path),
+            "vehicle_path": str(vehicle_path) if vehicle_path is not None else None,
+            "id_card_front_path": str(id_card_front_path) if id_card_front_path is not None else None,
+            "vehicle_doc_type": vehicle_doc_type,
+            "vehicle_profile_path": vehicle_profile_path,
             "resolved_inputs": {
                 "department_name": department_name,
                 "agent_name": agent_name,
@@ -4498,6 +5304,7 @@ class BpicMotorAdapter:
                 "policy_email": resolved_policy_email,
                 "postal_code": resolved_postal_code,
                 "mobile": resolved_mobile,
+                "vehicle_profile": normalized_vehicle_profile,
                 "include_accident": include_accident,
                 "accident_amount": accident_resolution.get("resolved_amount") if isinstance(accident_resolution, dict) else None,
                 "accident_package": accident_resolution.get("package") if isinstance(accident_resolution, dict) else None,
@@ -4507,6 +5314,7 @@ class BpicMotorAdapter:
                 "default_amount": accident_catalog.get("default_amount"),
             },
             "accident_resolution": accident_resolution,
+            "premium_calculation": premium_calculation,
             "steps": steps,
             "dialogs": dialogs,
             "stages": stages,
@@ -4577,9 +5385,7 @@ class BpicMotorAdapter:
         return snapshot
 
     def prepare_case(self, case: IssuanceCase) -> PreparationResult:
-        missing_case_fields = [
-            field_name for field_name in BPIC_REQUIRED_CASE_FIELDS if field_name not in case.received_materials_json
-        ]
+        missing_case_fields = _missing_bpic_motorcycle_materials(list(case.received_materials_json))
         warnings: list[str] = []
         if case.status != CaseStatus.READY_FOR_UNDERWRITING:
             warnings.append(f"case_status={case.status.value}")
