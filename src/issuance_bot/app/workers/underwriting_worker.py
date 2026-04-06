@@ -12,8 +12,9 @@ from issuance_bot.app.workers.heartbeat import (
 )
 from issuance_bot.adapters.carrier.bpic_motor import BpicMotorAdapter
 from issuance_bot.adapters.carrier.base import CarrierAdapter
+from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
 from issuance_bot.domain.enums import CaseStatus
-from issuance_bot.infra.db.models import IssuanceCase
+from issuance_bot.infra.db.models import ChatSession, IssuanceCase
 from issuance_bot.infra.db.repositories import UnderwritingRepository
 from issuance_bot.infra.settings import AppSettings, load_settings
 
@@ -21,6 +22,15 @@ from issuance_bot.infra.settings import AppSettings, load_settings
 def build_carrier_adapters(settings: AppSettings) -> dict[str, CarrierAdapter]:
     bpic_adapter = BpicMotorAdapter.from_settings(settings)
     return {bpic_adapter.carrier_code: bpic_adapter}
+
+
+def build_channel_adapters(settings: AppSettings) -> dict[str, Any]:
+    wechat_adapter = WeChatDesktopAdapter(
+        window_title=settings.wechat_window_title,
+        save_dir=settings.resolved_wechat_download_dir,
+        screenshot_dir=settings.resolved_wechat_screenshot_dir,
+    )
+    return {"wechat_desktop": wechat_adapter}
 
 
 def worker_summary(settings: AppSettings | None = None) -> dict[str, object]:
@@ -50,6 +60,8 @@ class UnderwritingWorker:
     db_session: Session
     settings: AppSettings | None = None
     carrier_adapters: dict[str, Any] | None = None
+    channel_adapters: dict[str, Any] | None = None
+    enable_live_submission: bool = False
     heartbeat_host_name: str = field(default_factory=default_worker_host_name)
     heartbeat_run_id: str = field(default_factory=default_worker_run_id)
 
@@ -97,6 +109,8 @@ class UnderwritingWorker:
         repository: UnderwritingRepository,
         adapters: dict[str, Any],
     ) -> dict[str, object]:
+        app_settings = self.settings or load_settings()
+        channel_adapters = self.channel_adapters or build_channel_adapters(app_settings)
         carrier_code = self._resolve_carrier_code(case)
         if carrier_code is not None and case.carrier_code != carrier_code:
             repository.update_case(case, carrier_code=carrier_code)
@@ -144,10 +158,31 @@ class UnderwritingWorker:
                 "warnings": preparation.warnings,
             }
 
+        if not self.enable_live_submission:
+            repository.update_case(case, status=CaseStatus.READY_FOR_UNDERWRITING)
+            return {
+                "case_id": case.id,
+                "status": "blocked",
+                "carrier_code": carrier_code,
+                "reason": "live_submission_disabled",
+                "summary": "Live underwriting submission is disabled by default. Re-run with explicit opt-in.",
+            }
+
         repository.update_case(case, status=CaseStatus.UNDERWRITING_IN_PROGRESS)
         submission = adapter.submit_underwriting(case)
+        payment_artifact = None
+        payment_delivery: dict[str, Any] | None = None
         if submission.status == "awaiting_payment":
             repository.update_case(case, status=CaseStatus.AWAITING_PAYMENT, payment_status="pending")
+            payment_artifact = adapter.fetch_payment_artifact(case)
+            if payment_artifact is not None:
+                payment_delivery = self._deliver_payment_artifact(
+                    case=case,
+                    artifact=payment_artifact,
+                    channel_adapters=channel_adapters,
+                )
+                if payment_delivery.get("delivered"):
+                    repository.update_case(case, status=CaseStatus.PAYMENT_QR_SENT, payment_status="qr_sent")
         elif submission.status == "submitted":
             repository.update_case(case, status=CaseStatus.UNDERWRITING_IN_PROGRESS)
         elif submission.status in {"blocked", "failed"}:
@@ -160,6 +195,14 @@ class UnderwritingWorker:
             "status": submission.status,
             "carrier_code": carrier_code,
             "summary": submission.summary,
+            "payment_artifact": {
+                "artifact_type": payment_artifact.artifact_type,
+                "location": payment_artifact.location,
+                "summary": payment_artifact.summary,
+            }
+            if payment_artifact is not None
+            else None,
+            "payment_delivery": payment_delivery,
         }
 
     @staticmethod
@@ -169,3 +212,52 @@ class UnderwritingWorker:
         if case.insurance_product_line == "motorcycle":
             return "bpic_motor"
         return None
+
+    def _resolve_session_name(self, case: IssuanceCase) -> str | None:
+        chat_session = self.db_session.get(ChatSession, case.source_session_id)
+        if chat_session is not None and str(chat_session.session_name).strip():
+            return str(chat_session.session_name).strip()
+        session_id = str(case.source_session_id or "").strip()
+        if ":" in session_id:
+            return session_id.split(":", 1)[1].strip() or None
+        return None
+
+    def _deliver_payment_artifact(
+        self,
+        *,
+        case: IssuanceCase,
+        artifact: Any,
+        channel_adapters: dict[str, Any],
+    ) -> dict[str, Any]:
+        session_name = self._resolve_session_name(case)
+        if case.source_channel != "wechat_desktop":
+            return {
+                "delivered": False,
+                "reason": "unsupported_channel",
+                "source_channel": case.source_channel,
+            }
+        if not session_name:
+            return {
+                "delivered": False,
+                "reason": "missing_session_name",
+            }
+        adapter = channel_adapters.get("wechat_desktop")
+        if adapter is None:
+            return {
+                "delivered": False,
+                "reason": "wechat_adapter_unavailable",
+                "session_name": session_name,
+            }
+
+        text_result = adapter.send_text(
+            f"支付二维码已生成，请在时效内扫码支付。\n{artifact.summary}",
+            session_name=session_name,
+        )
+        file_result = adapter.send_file(artifact.location, session_name=session_name)
+        delivered = bool(file_result.get("success"))
+        return {
+            "delivered": delivered,
+            "session_name": session_name,
+            "text_result": text_result,
+            "file_result": file_result,
+        }

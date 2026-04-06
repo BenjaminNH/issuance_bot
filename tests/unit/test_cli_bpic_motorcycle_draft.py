@@ -190,3 +190,135 @@ def test_cli_bpic_motorcycle_draft_uses_settings_for_agent_and_handler(monkeypat
     assert exit_code == 0
     assert captured["agent_name"] == "陈永辉"
     assert captured["handler_name"] == "王艳"
+
+
+def test_cli_bpic_motorcycle_payment_qr_runs_live_command(monkeypatch, capsys, tmp_path: Path) -> None:
+    context = _FakeContext(tmp_path)
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(cli, "build_app_context", lambda env_file=None, echo_sql=False: context)
+
+    class _FakeAdapter:
+        @classmethod
+        def from_settings(cls, settings: object) -> "_FakeAdapter":
+            return cls()
+
+        def run_motorcycle_payment_qr(self, **kwargs: object) -> dict[str, object]:
+            captured.update(kwargs)
+            return {
+                "status": "completed",
+                "summary": "ok",
+                "result_path": str(tmp_path / "payment-qr-result.json"),
+                "underwriting_submission": {
+                    "feedback": {
+                        "order_no": "O431003302026015406",
+                        "proposal_numbers": {"ci": "P-CI-001"},
+                    }
+                },
+                "payment_qr": {
+                    "qr_share_image_path": str(tmp_path / "payment-qr-share.png"),
+                    "last_pay_deadline": "2026-04-06 23:59:59",
+                },
+            }
+
+    monkeypatch.setattr(cli, "BpicMotorAdapter", _FakeAdapter)
+
+    exit_code = cli.main(["bpic-run-motorcycle-payment-qr", "--data-dir", "var/test-file", "--visible"])
+
+    captured_io = capsys.readouterr()
+    assert exit_code == 0
+    assert captured["data_dir"] == Path("var/test-file").resolve()
+    assert captured["headless"] is False
+    assert "BPIC 摩托车提交核保与支付二维码保存已完成。" in captured_io.out
+    assert "订单号: O431003302026015406" in captured_io.out
+    assert str(tmp_path / "payment-qr-share.png") in captured_io.out
+
+
+def test_cli_bpic_motorcycle_payment_qr_runs_live_flow(monkeypatch, capsys, tmp_path: Path) -> None:
+    context = _FakeContext(tmp_path)
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(cli, "build_app_context", lambda env_file=None, echo_sql=False: context)
+
+    class _FakeAdapter:
+        @classmethod
+        def from_settings(cls, settings: object) -> "_FakeAdapter":
+            return cls()
+
+        def run_motorcycle_payment_qr(self, **kwargs: object) -> dict[str, object]:
+            captured.update(kwargs)
+            return {
+                "status": "completed",
+                "summary": "ok",
+                "result_path": str(tmp_path / "payment-qr-result.json"),
+                "underwriting_submission": {
+                    "feedback": {
+                        "order_no": "O123456789",
+                        "proposal_numbers": {"ci": "TQ0001"},
+                    }
+                },
+                "payment_qr": {
+                    "qr_share_image_path": str(tmp_path / "payment-qr-share.png"),
+                    "last_pay_deadline": "2026-04-06 23:59:59",
+                },
+            }
+
+    monkeypatch.setattr(cli, "BpicMotorAdapter", _FakeAdapter)
+
+    exit_code = cli.main(
+        [
+            "bpic-run-motorcycle-payment-qr",
+            "--data-dir",
+            "var/test-file",
+            "--visible",
+            "--include-accident",
+            "--accident-amount",
+            "200",
+        ]
+    )
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert captured["data_dir"] == Path("var/test-file").resolve()
+    assert captured["headless"] is False
+    assert captured["include_accident"] is True
+    assert captured["accident_amount"] == 200
+    assert "订单号: O123456789" in output
+    assert "支付码分享图:" in output
+
+
+def test_cli_bpic_motorcycle_payment_qr_reports_qr_failure(monkeypatch, capsys, tmp_path: Path) -> None:
+    context = _FakeContext(tmp_path)
+
+    monkeypatch.setattr(cli, "build_app_context", lambda env_file=None, echo_sql=False: context)
+
+    class _FakeAdapter:
+        @classmethod
+        def from_settings(cls, settings: object) -> "_FakeAdapter":
+            return cls()
+
+        def run_motorcycle_payment_qr(self, **kwargs: object) -> dict[str, object]:
+            return {
+                "status": "submitted_without_payment_qr",
+                "summary": "partial",
+                "result_path": str(tmp_path / "payment-qr-result.json"),
+                "underwriting_submission": {
+                    "feedback": {
+                        "order_no": "O123456789",
+                        "proposal_numbers": {"ci": "TQ0001"},
+                    }
+                },
+                "payment_qr": {
+                    "ok": False,
+                    "reason": "payment_query_not_found",
+                },
+            }
+
+    monkeypatch.setattr(cli, "BpicMotorAdapter", _FakeAdapter)
+
+    exit_code = cli.main(["bpic-run-motorcycle-payment-qr", "--data-dir", "var/test-file", "--visible"])
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "BPIC 摩托车已提交核保，但支付二维码未保存成功。" in output
+    assert "支付二维码阶段结果: payment_query_not_found" in output

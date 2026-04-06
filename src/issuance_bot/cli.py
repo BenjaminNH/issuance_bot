@@ -398,6 +398,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=5,
         help="Maximum number of ready issuance cases to process in one run.",
     )
+    underwriting_sync_parser.add_argument(
+        "--allow-live-submission",
+        action="store_true",
+        help="Explicitly allow live carrier underwriting submission. Disabled by default for safety.",
+    )
 
     bpic_login_parser = subparsers.add_parser(
         "bpic-login-bootstrap",
@@ -574,6 +579,61 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Also tick the non-car accident insurance checkbox after the mandatory vehicle and customer fields are ready.",
     )
     bpic_motorcycle_draft_parser.add_argument(
+        "--accident-amount",
+        type=int,
+        default=None,
+        help="Optional accident insurance amount override. When omitted the adapter resolves it from config defaults.",
+    )
+    bpic_motorcycle_payment_parser = subparsers.add_parser(
+        "bpic-run-motorcycle-payment-qr",
+        help="Run the live BPIC motorcycle submission flow with local sample materials, then save the payment QR. This creates a real order.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--data-dir",
+        default="var/test-file",
+        help="Directory containing the sample files 行驶证.jpg and 身份证人像.jpg.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--visible",
+        action="store_true",
+        help="Open a visible browser while running the live submission flow.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--department",
+        default="43100004--湖南郴州中心支公司直销业务二部",
+        help="Department to select in the BPIC basic information section.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--agent",
+        default=None,
+        help="Agent or broker to select for the live flow. Accepts plain name or code+name. Falls back to config and then built-in default.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--handler",
+        default=None,
+        help="Sales handler to select for the live flow. Accepts plain name or code+name. Falls back to config and then built-in default.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--policy-email",
+        default=None,
+        help="Policy delivery email. Defaults to the configured Gmail mailbox address when available.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--postal-code",
+        default="423000",
+        help="Postal code to write back after OCR prefill.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--mobile",
+        default=None,
+        help="Optional mobile number override. When omitted the automation reuses the OCR-prefilled value.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
+        "--include-accident",
+        action="store_true",
+        help="Also tick the non-car accident insurance checkbox before live submission.",
+    )
+    bpic_motorcycle_payment_parser.add_argument(
         "--accident-amount",
         type=int,
         default=None,
@@ -857,6 +917,47 @@ def _print_bpic_motorcycle_draft_result(result: dict[str, object]) -> None:
                         print(f"最终车型: {key_fields.get('vehicle_model') or '-'}")
                         print(f"最终代理人: {key_fields.get('agent_name') or '-'}")
                         print(f"最终业务员: {key_fields.get('handler_name') or '-'}")
+    else:
+        print(str(result.get("summary") or status))
+
+
+def _print_bpic_motorcycle_payment_qr_result(result: dict[str, object]) -> None:
+    status = str(result.get("status") or "")
+    if status in {"completed", "submitted", "submitted_without_payment_qr", "submission_incomplete"}:
+        if status == "completed":
+            print("BPIC 摩托车提交核保与支付二维码保存已完成。")
+        elif status == "submitted":
+            print("BPIC 摩托车提交核保已完成。")
+        elif status == "submitted_without_payment_qr":
+            print("BPIC 摩托车已提交核保，但支付二维码未保存成功。")
+        else:
+            print("BPIC 摩托车提交核保未到达确认完成状态。")
+        if result.get("result_path"):
+            print(f"结果文件: {result['result_path']}")
+        underwriting_submission = result.get("underwriting_submission")
+        if isinstance(underwriting_submission, dict):
+            feedback = underwriting_submission.get("feedback")
+            if isinstance(feedback, dict):
+                if feedback.get("order_no"):
+                    print(f"订单号: {feedback['order_no']}")
+                proposal_numbers = feedback.get("proposal_numbers")
+                if isinstance(proposal_numbers, dict) and proposal_numbers:
+                    print(
+                        "投保单号: "
+                        + ", ".join(
+                            f"{key}={value}" for key, value in proposal_numbers.items() if str(value).strip()
+                        )
+                    )
+        payment_qr = result.get("payment_qr")
+        if isinstance(payment_qr, dict):
+            if payment_qr.get("qr_share_image_path"):
+                print(f"支付码分享图: {payment_qr['qr_share_image_path']}")
+            elif payment_qr.get("qr_image_path"):
+                print(f"支付码图片: {payment_qr['qr_image_path']}")
+            if payment_qr.get("last_pay_deadline"):
+                print(f"最晚支付时间: {payment_qr['last_pay_deadline']}")
+            if payment_qr.get("reason") and not payment_qr.get("ok"):
+                print(f"支付二维码阶段结果: {payment_qr['reason']}")
     else:
         print(str(result.get("summary") or status))
 
@@ -1206,6 +1307,7 @@ def main(argv: list[str] | None = None) -> int:
                 db_session=db_session,
                 settings=context.settings,
                 carrier_adapters=build_carrier_adapters(context.settings),
+                enable_live_submission=bool(args.allow_live_submission),
             )
             result = worker.run_once(limit_cases=int(args.limit_cases))
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -1324,6 +1426,37 @@ def main(argv: list[str] | None = None) -> int:
         )
         payload = _json_payload(result)
         _print_bpic_motorcycle_draft_result(payload)
+        return 0 if payload.get("status") == "completed" else 1
+
+    if args.command == "bpic-run-motorcycle-payment-qr":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        adapter = BpicMotorAdapter.from_settings(context.settings)
+        resolved_agent_name = (
+            str(args.agent).strip()
+            if args.agent is not None and str(args.agent).strip()
+            else str(getattr(context.settings, "bpic_motorcycle_agent_name", "") or "").strip() or "陈永辉"
+        )
+        resolved_handler_name = (
+            str(args.handler).strip()
+            if args.handler is not None and str(args.handler).strip()
+            else str(getattr(context.settings, "bpic_motorcycle_handler_name", "") or "").strip() or "王艳"
+        )
+        print("正在执行 BPIC 摩托车提交核保并保存支付二维码。该命令会创建真实订单。", flush=True)
+        result = adapter.run_motorcycle_payment_qr(
+            data_dir=Path(args.data_dir).resolve(),
+            headless=not bool(args.visible),
+            department_name=str(args.department),
+            agent_name=resolved_agent_name,
+            handler_name=resolved_handler_name,
+            policy_email=str(args.policy_email or getattr(context.settings, "gmail_mailbox_address", "") or "").strip() or None,
+            postal_code=str(args.postal_code),
+            mobile=str(args.mobile).strip() if args.mobile else None,
+            include_accident=bool(args.include_accident),
+            accident_amount=int(args.accident_amount) if args.accident_amount is not None else None,
+        )
+        payload = _json_payload(result)
+        _print_bpic_motorcycle_payment_qr_result(payload)
         return 0 if payload.get("status") == "completed" else 1
 
     parser.error(f"Unsupported command: {args.command}")

@@ -50,7 +50,7 @@ issuance-bot --env-file .env.local show-settings
 6. `mail-sync-once [--max-results 25]`
 7. `intent-sync-once [--limit-sessions 10] [--window-size 20] [--allow-rule-fallback]`
 8. `pipeline-sync-once --session <name> [--max-last-n 20] [--ocr-limit 10] [--limit-sessions 10] [--window-size 20] [--limit-cases 5] [--allow-rule-fallback]`
-9. `underwriting-sync-once [--limit-cases 5]`
+9. `underwriting-sync-once [--limit-cases 5] [--allow-live-submission]`
 
 ### BPIC 相关
 
@@ -61,6 +61,7 @@ issuance-bot --env-file .env.local show-settings
 5. `bpic-export-field-catalog [--scenario default|motorcycle_personal_agent]... [--visible] [--output <json_path>]`
 6. `bpic-probe-motorcycle-prefill [--data-dir var/test-file] [--visible] [--upload-order vehicle_then_id|id_then_vehicle]`
 7. `bpic-run-motorcycle-draft [--data-dir var/test-file] [--visible] [--department <name>] [--agent <name>] [--handler <name>] [--policy-email <mail>] [--postal-code 423000] [--mobile <number>] [--include-accident] [--accident-amount <amount>]`
+8. `bpic-run-motorcycle-payment-qr [--data-dir var/test-file] [--visible] [--department <name>] [--agent <name>] [--handler <name>] [--policy-email <mail>] [--postal-code 423000] [--mobile <number>] [--include-accident] [--accident-amount <amount>]`
 
 当前 `bpic-run-motorcycle-draft` 的实际行为：
 
@@ -73,6 +74,20 @@ issuance-bot --env-file .env.local show-settings
   - 已拿到单号或其他可视为录入正确的反馈
   - 超时仍未拿到终态反馈
 - 当前不会自动提交核保
+
+当前 `bpic-run-motorcycle-payment-qr` 的实际行为：
+
+- 会复用 `bpic-run-motorcycle-draft` 的录入和算费步骤
+- 会继续点击“提交核保”，等待拿到订单号 / 投保单号或明确校验反馈
+- 提交成功后会进入收费/在线支付流程并保存支付二维码
+- 结果会落到 `var/diagnostics/bpic_motor/motorcycle_payment_qr/`
+- 该命令会创建真实订单，只适合人工盯盘测试和可回滚窗口
+
+`underwriting-sync-once` 当前安全策略：
+
+- 默认不会执行真实提交核保，结果会返回 `reason=live_submission_disabled`
+- 只有显式传 `--allow-live-submission` 才会调用网站提交动作
+- 建议在真实测试订单可人工回滚的窗口内，再使用该参数
 
 ## 4. BPIC 意外险配置约定
 
@@ -102,6 +117,7 @@ BPIC 摩托车意外险现在采用“默认金额 + 配置映射表”：
 ```powershell
 issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident
 issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accident --accident-amount 200
+issuance-bot bpic-run-motorcycle-payment-qr --data-dir var/test-file --include-accident --accident-amount 200
 ```
 
 可见浏览器示例：
@@ -109,6 +125,7 @@ issuance-bot bpic-run-motorcycle-draft --data-dir var/test-file --include-accide
 ```powershell
 python -m issuance_bot.cli bpic-run-motorcycle-draft --data-dir var\test-file\行驶证电动摩托 --visible --include-accident
 python -m issuance_bot.cli bpic-run-motorcycle-draft --data-dir var\test-file\行驶证电动摩托 --visible --include-accident --accident-amount 200
+python -m issuance_bot.cli bpic-run-motorcycle-payment-qr --data-dir var\test-file\行驶证电动摩托 --visible --include-accident --accident-amount 200
 ```
 
 当前仓库内意外险配置样例：
