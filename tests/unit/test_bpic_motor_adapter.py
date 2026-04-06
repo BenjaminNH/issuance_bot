@@ -2,17 +2,28 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PIL import Image, ImageDraw
 from playwright.sync_api import Error as PlaywrightError
 
 from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     BpicMotorAdapter,
+    _attempt_bpic_payment_qr_flow,
     _attempt_bpic_premium_calculation,
+    _attempt_bpic_underwriting_submission,
     _analyze_storage_state_dependencies,
     _build_qr_share_image,
     _capture_bpic_calculation_feedback,
+    _capture_bpic_premium_breakdown,
+    _capture_bpic_payment_qr_artifacts,
+    _capture_bpic_submission_feedback,
+    _capture_bpic_underwrite_result,
+    _click_bpic_confirm_payment,
+    _click_bpic_payment_query_button,
     _choose_identify_detail_candidate,
     _classify_motorcycle_license_category,
     _classify_page_state,
+    _click_first_visible_button,
+    _extract_bpic_order_identifiers,
     _handle_shared_account_modal,
     _load_bpic_accident_product_catalog,
     _login_page_state,
@@ -21,10 +32,12 @@ from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     _parse_bpic_lookup_value,
     _resolve_bpic_accident_package,
     _ensure_typeahead_value,
+    _parse_bpic_labeled_amounts,
     _select_bpic_lookup_candidate,
     _select_option_by_label,
     _select_option_by_label_with_retry,
     _share_expiry_label,
+    _crop_non_white_region_from_image,
     _current_selected_option_by_selector,
     _set_checkbox_state,
     _sync_bpic_tax_models,
@@ -180,6 +193,66 @@ def test_bpic_motor_adapter_submit_underwriting_returns_not_implemented_after_re
     )
 
     assert result.status == "not_implemented"
+
+
+def test_parse_bpic_labeled_amounts_extracts_visible_breakdown() -> None:
+    parsed = _parse_bpic_labeled_amounts(
+        """
+        交强险保费 80
+        车船税 36
+        非车险保费 200
+        总金额 316
+        """,
+    )
+
+    assert parsed["交强险保费"] == "80"
+    assert parsed["车船税"] == "36"
+    assert parsed["总金额"] == "316"
+
+
+def test_extract_bpic_order_identifiers_parses_order_and_proposals() -> None:
+    identifiers = _extract_bpic_order_identifiers(
+        """
+        订单号：O431003302026015406
+        交强险
+        投保单号：TQ123456
+        驾意险
+        投保单号：TA000001,TA000002
+        """,
+    )
+
+    assert identifiers["order_no"] == "O431003302026015406"
+    assert identifiers["proposal_no_ci"] == "TQ123456"
+    assert identifiers["proposal_no_ta_values"] == ["TA000001,TA000002"]
+
+
+def test_run_motorcycle_payment_qr_delegates_to_live_flags(monkeypatch, tmp_path: Path) -> None:
+    adapter = BpicMotorAdapter()
+    captured: dict[str, object] = {}
+
+    def _fake_run_motorcycle_draft(self, **kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {"status": "completed"}
+
+    monkeypatch.setattr(BpicMotorAdapter, "run_motorcycle_draft", _fake_run_motorcycle_draft)
+
+    result = adapter.run_motorcycle_payment_qr(
+        data_dir=tmp_path,
+        headless=False,
+        department_name="dept",
+        agent_name="agent",
+        handler_name="handler",
+        policy_email="bot@example.com",
+        postal_code="423000",
+        mobile="13800138000",
+        include_accident=True,
+        accident_amount=200,
+    )
+
+    assert result["status"] == "completed"
+    assert captured["submit_underwriting"] is True
+    assert captured["fetch_payment_qr"] is True
+    assert captured["headless"] is False
 
 
 def test_load_bpic_accident_product_catalog_uses_file_default_amount(tmp_path: Path) -> None:
@@ -956,6 +1029,55 @@ def test_capture_bpic_submit_modal_state_reads_success_modal() -> None:
     assert result["order_no"] == "T202604050001"
 
 
+def test_capture_bpic_premium_breakdown_reads_visible_amounts() -> None:
+    class _Page:
+        def evaluate(self, script: str) -> dict[str, str]:
+            assert "交强险保费" in script
+            return {"交强险保费": "80", "总金额": "316"}
+
+    result = _capture_bpic_premium_breakdown(_Page())
+
+    assert result["交强险保费"] == "80"
+    assert result["总金额"] == "316"
+
+
+def test_capture_bpic_submission_feedback_collects_order_and_proposals(monkeypatch) -> None:
+    class _Body:
+        def inner_text(self, timeout: int | None = None) -> str:
+            return "订单号：O431003302026015406 投保单号：TQ123456"
+
+    class _Page:
+        def locator(self, selector: str) -> _Body:
+            assert selector == "body"
+            return _Body()
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_submit_modal_state",
+        lambda page: {"submit_flag": "submit", "submit_display_mode": "SUCCESS", "order_no": "O431003302026015406"},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_visible_modal_text",
+        lambda page: "交强险 投保单号：TQ123456",
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_underwrite_result",
+        lambda page: {
+            "submit_flag": "submit",
+            "submit_display_mode": "SUCCESS",
+            "order_no": "O431003302026015406",
+            "proposal_numbers": {"ci": "TQ123456"},
+            "submit_messages": {},
+        },
+    )
+
+    result = _capture_bpic_submission_feedback(_Page(), dialogs=[], dialog_start_index=0)
+
+    assert result["outcome"] == "submitted"
+    assert result["order_no"] == "O431003302026015406"
+    assert result["proposal_numbers"]["ci"] == "TQ123456"
+    assert result["likely_submitted"] is True
+
+
 def test_capture_bpic_calculation_feedback_flags_duplicate_hint() -> None:
     class _Body:
         def inner_text(self, timeout: int | None = None) -> str:
@@ -1220,6 +1342,432 @@ def test_attempt_bpic_premium_calculation_waits_until_timeout_when_still_calcula
     assert result["clicked"] is True
     assert result["reason"] == "timeout_waiting_final_feedback"
     assert result["feedback"]["outcome"] == "calculating_in_progress"
+
+
+def test_attempt_bpic_underwriting_submission_waits_for_final_success(monkeypatch) -> None:
+    state_calls = iter(
+        [
+            {"submit_disabled": False, "submit_overlay_visible": False, "is_calculate": True},
+            {"submit_disabled": False, "submit_overlay_visible": False, "is_calculate": True},
+        ]
+    )
+
+    class _Button:
+        def click(self) -> None:
+            return None
+
+    class _Locator:
+        @property
+        def first(self) -> _Button:
+            return _Button()
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "button[ng-click='submit()']"
+            return _Locator()
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_calculation_state",
+        lambda page: next(state_calls),
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_premium_breakdown",
+        lambda page: {"总金额": "316"},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_submission_feedback",
+        lambda page, dialogs, dialog_start_index: {
+            "outcome": "submitted",
+            "order_no": "O431003302026015406",
+            "proposal_numbers": {"ci": "TQ123456"},
+        },
+    )
+
+    result = _attempt_bpic_underwriting_submission(_Page(), dialogs=[], dialog_start_index=0, timeout_ms=1000)
+
+    assert result["attempted"] is True
+    assert result["clicked"] is True
+    assert result["reason"] == "submitted"
+    assert result["feedback"]["order_no"] == "O431003302026015406"
+
+
+def test_attempt_bpic_underwriting_submission_ignores_overlay_when_button_enabled(monkeypatch) -> None:
+    state_calls = iter(
+        [
+            {"submit_disabled": False, "submit_overlay_visible": True, "is_calculate": False},
+            {"submit_disabled": False, "submit_overlay_visible": True, "is_calculate": False},
+        ]
+    )
+
+    class _Button:
+        def click(self) -> None:
+            return None
+
+    class _Locator:
+        @property
+        def first(self) -> _Button:
+            return _Button()
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "button[ng-click='submit()']"
+            return _Locator()
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_calculation_state",
+        lambda page: next(state_calls),
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_premium_breakdown",
+        lambda page: {"总金额": "316"},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_submission_feedback",
+        lambda page, dialogs, dialog_start_index: {
+            "outcome": "submitted",
+            "order_no": "O431003302026015406",
+            "proposal_numbers": {"ci": "TQ123456"},
+        },
+    )
+
+    result = _attempt_bpic_underwriting_submission(_Page(), dialogs=[], dialog_start_index=0, timeout_ms=1000)
+
+    assert result["attempted"] is True
+    assert result["clicked"] is True
+    assert result["reason"] == "submitted"
+
+
+def test_attempt_bpic_underwriting_submission_skips_when_button_disabled(monkeypatch) -> None:
+    class _Page:
+        pass
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_calculation_state",
+        lambda page: {"submit_disabled": True, "submit_overlay_visible": False, "is_calculate": True},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_premium_breakdown",
+        lambda page: {"总金额": "316"},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_submission_feedback",
+        lambda page, dialogs, dialog_start_index: {
+            "outcome": "no_feedback",
+            "order_no": "",
+            "proposal_numbers": {},
+        },
+    )
+
+    result = _attempt_bpic_underwriting_submission(_Page(), dialogs=[], dialog_start_index=0, timeout_ms=1000)
+
+    assert result["attempted"] is False
+    assert result["clicked"] is False
+    assert result["reason"] == "submit_not_ready"
+
+
+def test_click_first_visible_button_exact_match_ignores_partial_menu_text() -> None:
+    clicked: list[str] = []
+
+    class _Candidate:
+        def __init__(self, text: str) -> None:
+            self._text = text
+
+        def inner_text(self) -> str:
+            return self._text
+
+        def is_visible(self) -> bool:
+            return True
+
+        def click(self) -> None:
+            clicked.append(self._text)
+
+    class _Locator:
+        def __init__(self, candidates: list[_Candidate]) -> None:
+            self._candidates = candidates
+
+        def count(self) -> int:
+            return len(self._candidates)
+
+        def nth(self, index: int) -> _Candidate:
+            return self._candidates[index]
+
+    class _Root:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "button, input[type='button'], input[type='submit']"
+            return _Locator([_Candidate("综合查询"), _Candidate("查询")])
+
+    result = _click_first_visible_button(
+        _Root(),
+        labels=("查询",),
+        selector="button, input[type='button'], input[type='submit']",
+        exact_match=True,
+    )
+
+    assert result["ok"] is True
+    assert result["label"] == "查询"
+    assert clicked == ["查询"]
+
+
+def test_click_bpic_payment_query_button_prefers_query_form_anchor() -> None:
+    clicked: list[str] = []
+
+    class _Node:
+        def __init__(self, text: str, *, visible: bool = True, anchor: "_Node | None" = None) -> None:
+            self._text = text
+            self._visible = visible
+            self._anchor = anchor
+
+        def inner_text(self) -> str:
+            return self._text
+
+        def is_visible(self) -> bool:
+            return self._visible
+
+        def click(self, force: bool = False) -> None:
+            assert force is True
+            clicked.append(self._text)
+
+        def locator(self, selector: str) -> "_Locator":
+            assert selector == "xpath=ancestor::a[1]"
+            return _Locator([self._anchor] if self._anchor is not None else [])
+
+        def evaluate(self, script: str) -> bool:
+            return True
+
+    class _Locator:
+        def __init__(self, nodes: list[_Node]) -> None:
+            self._nodes = nodes
+
+        def count(self) -> int:
+            return len(self._nodes)
+
+        def nth(self, index: int) -> _Node:
+            return self._nodes[index]
+
+        @property
+        def first(self) -> _Node:
+            return self._nodes[0]
+
+    anchor = _Node("查询")
+    button = _Node("查询", anchor=anchor)
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            if selector == "form:has(input[placeholder='订单号']) a div.btn":
+                return _Locator([button])
+            if selector == "form:has(input[placeholder='订单号']) div.btn":
+                return _Locator([])
+            if selector == "form:has(input[placeholder='订单号']) a":
+                return _Locator([])
+            raise AssertionError(selector)
+
+    result = _click_bpic_payment_query_button(_Page())
+
+    assert result["ok"] is True
+    assert result["selector"] == "form:has(input[placeholder='订单号']) a div.btn"
+    assert clicked == ["查询"]
+
+
+def test_click_bpic_confirm_payment_falls_back_to_dom_click(monkeypatch) -> None:
+    class _Page:
+        def evaluate(self, script: str) -> dict[str, object]:
+            assert "确认支付" in script
+            return {"ok": True, "label": "确认支付", "strategy": "dom_click"}
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._click_first_visible_button",
+        lambda root, *, labels, selector, exact_match=False: {"ok": False, "reason": "button_not_found"},
+    )
+
+    result = _click_bpic_confirm_payment(_Page())
+
+    assert result["ok"] is True
+    assert result["strategy"] == "dom_click"
+
+
+def test_capture_bpic_payment_qr_artifacts_supports_inline_payment_page_image(monkeypatch, tmp_path: Path) -> None:
+    shared: dict[str, object] = {}
+
+    class _Node:
+        def __init__(self, *, visible: bool = True) -> None:
+            self._visible = visible
+
+        def is_visible(self) -> bool:
+            return self._visible
+
+        def screenshot(self, *, path: str) -> None:
+            Path(path).write_bytes(b"share")
+
+    class _Locator:
+        def __init__(self, nodes: list[_Node]) -> None:
+            self._nodes = nodes
+
+        def count(self) -> int:
+            return len(self._nodes)
+
+        @property
+        def first(self) -> _Node:
+            return self._nodes[0]
+
+    class _Page:
+        url = "https://biz.bpic.com.cn/pubsrv/ecpay/payment/order/select/orderNo"
+
+        def screenshot(self, *, path: str, full_page: bool) -> None:
+            Path(path).write_bytes(b"page")
+
+        def content(self) -> str:
+            return "<html><div id='qrcode_left'><img src='data:image/png;base64,QUJDRA==' /></div></html>"
+
+        def evaluate(self, script: str) -> str:
+            assert "data:image/" in script
+            return "data:image/png;base64,QUJDRA=="
+
+        def locator(self, selector: str) -> _Locator:
+            if selector == ".qrcode_all":
+                return _Locator([_Node()])
+            return _Locator([])
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._build_qr_share_image",
+        lambda qr_image_path, share_image_path, qr_expires_at: shared.update(
+            {
+                "qr_image_path": str(qr_image_path),
+                "share_image_path": str(share_image_path),
+                "qr_expires_at": qr_expires_at,
+            }
+        ),
+    )
+
+    result = _capture_bpic_payment_qr_artifacts(
+        _Page(),
+        qr_image_path=tmp_path / "payment-qr.png",
+        qr_share_image_path=tmp_path / "payment-qr-share.png",
+        page_screenshot_path=tmp_path / "payment-qr-page.png",
+        page_html_path=tmp_path / "payment-qr-page.html",
+        last_pay_deadline="2026-04-07 23:59:59",
+    )
+
+    assert result["ok"] is True
+    assert result["qr_source"] == "data_url"
+    assert result["qr_share_source"] == ".qrcode_all"
+    assert (tmp_path / "payment-qr.png").read_bytes() == b"ABCD"
+    assert (tmp_path / "payment-qr-share.png").read_bytes() == b"share"
+    assert shared == {}
+
+
+def test_crop_non_white_region_from_image_trims_payment_card_whitespace(tmp_path: Path) -> None:
+    source = tmp_path / "page.png"
+    target = tmp_path / "cropped.png"
+    image = Image.new("RGB", (200, 200), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((60, 40, 140, 120), fill="navy")
+    image.save(source)
+
+    ok = _crop_non_white_region_from_image(source_image_path=source, target_image_path=target, padding=0)
+
+    assert ok is True
+    cropped = Image.open(target)
+    assert cropped.size == (81, 81)
+
+
+def test_click_first_visible_button_uses_input_value_when_inner_text_empty() -> None:
+    clicked: list[str] = []
+
+    class _Candidate:
+        def inner_text(self) -> str:
+            return ""
+
+        def is_visible(self) -> bool:
+            return True
+
+        def get_attribute(self, name: str) -> str | None:
+            if name == "value":
+                return "确认支付"
+            return None
+
+        def click(self) -> None:
+            clicked.append("确认支付")
+
+    class _Locator:
+        def count(self) -> int:
+            return 1
+
+        def nth(self, index: int) -> _Candidate:
+            assert index == 0
+            return _Candidate()
+
+    class _Root:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "button, a, input[type='button']"
+            return _Locator()
+
+    result = _click_first_visible_button(_Root(), labels=("确认支付",), exact_match=True)
+
+    assert result["ok"] is True
+    assert result["label"] == "确认支付"
+    assert clicked == ["确认支付"]
+
+
+def test_attempt_bpic_payment_qr_flow_calls_payment_query_helper(monkeypatch, tmp_path: Path) -> None:
+    query_clicked: list[bool] = []
+
+    class _PageContext:
+        def __init__(self, page: "_Page") -> None:
+            self.pages = [page]
+
+        def new_page(self) -> "_Page":
+            return self.pages[-1]
+
+    class _Page:
+        def __init__(self) -> None:
+            self.url = "https://biz.bpic.com.cn/motor/pspcc/app/#/paymentSearch/online/proposal/"
+            self.context = _PageContext(self)
+
+        def goto(self, url: str, wait_until: str, timeout: int) -> None:
+            self.url = url
+
+        def wait_for_timeout(self, value: int) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._attach_dialog_collector",
+        lambda page, dialogs: None,
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_payment_page_state",
+        lambda page: {"page_url": page.url},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._set_input_value",
+        lambda page, selector, value: True,
+    )
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._click_bpic_payment_query_button",
+        lambda page: query_clicked.append(True) or {"ok": False, "reason": "button_not_found"},
+    )
+
+    result = _attempt_bpic_payment_qr_flow(
+        _Page(),
+        base_url="https://biz.bpic.com.cn/motor/pspcc/app/#/proposal/proposalnew/",
+        order_no="O431003302026015417",
+        proposal_no="5431003302026003667",
+        output_dir=tmp_path,
+        dialogs=[],
+    )
+
+    assert query_clicked == [True]
+    assert result["ok"] is False
+    assert result["reason"] == "payment_query_not_found"
 
 
 def test_wait_for_bpic_saveall_page_detects_ready_form() -> None:

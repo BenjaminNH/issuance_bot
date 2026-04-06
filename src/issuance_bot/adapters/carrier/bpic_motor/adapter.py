@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import traceback
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -9,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, Playwright, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -30,6 +32,9 @@ BPIC_ACCEPTED_VEHICLE_MATERIALS = ("vehicle_license", "vehicle_certificate")
 HK_TZ = timezone(timedelta(hours=8))
 AUTH_ARTIFACT_TOKENS = ("auth", "token", "session", "login", "ticket", "sso", "jwt", "sid", "user")
 BPIC_CALCULATION_DUPLICATE_TOKENS = ("重复", "已投保", "已出单", "已承保", "已有保单", "已有报价单")
+BPIC_PREMIUM_BREAKDOWN_LABELS = ("交强险保费", "商业险保费", "车船税", "非车险保费", "总保费", "总金额")
+BPIC_PAYMENT_QR_HINT_TOKENS = ("微信扫一扫", "二维码支付", "支付二维码", "交费流水号", "缴费流水号")
+BPIC_SUBMISSION_PENDING_TOKENS = ("核保中", "提交中", "处理中", "请稍候", "请等待")
 SHARED_ACCOUNT_MODAL_TOKENS = (
     "该账号已登陆",
     "该账号已登录",
@@ -317,6 +322,62 @@ def _decode_data_url(data_url: str) -> bytes:
 
 def _path_text(path: Path | None) -> str | None:
     return str(path) if path is not None else None
+
+
+def _parse_bpic_labeled_amounts(
+    text: str | None,
+    *,
+    labels: tuple[str, ...] = BPIC_PREMIUM_BREAKDOWN_LABELS,
+) -> dict[str, str]:
+    normalized = str(text or "").replace("\u3000", " ").replace("\xa0", " ")
+    lines = [line.strip() for line in normalized.splitlines() if line.strip()]
+    values: dict[str, str] = {}
+    for index, line in enumerate(lines):
+        for label in labels:
+            if label in values or label not in line:
+                continue
+            candidate = line.split(label, 1)[1].strip(" ：:")
+            if not candidate and index + 1 < len(lines):
+                candidate = lines[index + 1].strip()
+            match = re.search(r"-?\d+(?:\.\d+)?", candidate)
+            if match:
+                values[label] = match.group(0)
+            elif candidate:
+                values[label] = candidate[:60]
+    return values
+
+
+def _extract_bpic_order_identifiers(text: str | None) -> dict[str, Any]:
+    normalized = str(text or "").replace("\xa0", " ")
+
+    def _first(pattern: str) -> str | None:
+        match = re.search(pattern, normalized, flags=re.IGNORECASE | re.MULTILINE | re.DOTALL)
+        if not match:
+            return None
+        return str(match.group(1) or "").strip() or None
+
+    def _all(pattern: str) -> list[str]:
+        values = []
+        for item in re.findall(pattern, normalized, flags=re.IGNORECASE | re.MULTILINE | re.DOTALL):
+            if isinstance(item, tuple):
+                value = str(item[-1] or "").strip()
+            else:
+                value = str(item or "").strip()
+            if value and value not in values:
+                values.append(value)
+        return values
+
+    proposal_no_ta_values = _all(r"驾意险[\s\S]{0,20}?投保单号[:：]?\s*([A-Za-z0-9,-]+)")
+    generic_proposal_nos = _all(r"投保单号[:：]?\s*([A-Za-z0-9-]+)")
+
+    return {
+        "order_no": _first(r"订单号[:：]?\s*([A-Za-z0-9-]+)"),
+        "proposal_no_ci": _first(r"交强险[\s\S]{0,20}?投保单号[:：]?\s*([A-Za-z0-9-]+)"),
+        "proposal_no_bi": _first(r"商业险[\s\S]{0,20}?投保单号[:：]?\s*([A-Za-z0-9-]+)"),
+        "proposal_no_di": _first(r"(?:驾意险|驾乘险|驾驶人意外险)[\s\S]{0,20}?投保单号[:：]?\s*([A-Za-z0-9-]+)"),
+        "proposal_no_ta_values": proposal_no_ta_values,
+        "generic_proposal_nos": generic_proposal_nos,
+    }
 
 
 def _timestamp_label(now: datetime | None = None) -> str:
@@ -2427,6 +2488,753 @@ def _attempt_bpic_premium_calculation(
     }
 
 
+def _capture_bpic_premium_breakdown(page: Page) -> dict[str, str]:
+    script = """
+    (() => {
+      const labels = ['交强险保费', '商业险保费', '总保费', '车船税', '非车险保费', '总金额'];
+      const text = document.body && document.body.innerText ? document.body.innerText.replace(/\\u00A0/g, ' ') : '';
+      const result = {};
+      for (const label of labels) {
+        const pattern = new RegExp(label + '\\\\s*[￥¥]?\\\\s*([0-9]+(?:\\\\.[0-9]{1,2})?)');
+        const match = text.match(pattern);
+        if (match && match[1]) {
+          result[label] = match[1];
+        }
+      }
+      return result;
+    })()
+    """
+    try:
+        result = page.evaluate(script)
+    except PlaywrightError:
+        return {}
+    if not isinstance(result, dict):
+        return {}
+    return {
+        str(key): str(value).strip()
+        for key, value in result.items()
+        if str(key).strip() and str(value).strip()
+    }
+
+
+def _capture_bpic_underwrite_result(page: Page) -> dict[str, Any]:
+    script = """
+    (() => {
+      const bodyText = document.body && document.body.innerText ? document.body.innerText : '';
+      const safeText = (value) => {
+        if (value === undefined || value === null) {
+          return '';
+        }
+        return String(value).trim();
+      };
+      const orderMatch = bodyText.match(/订单号[:：]\\s*([^\\s]+)/);
+      const proposalMatches = Array.from(bodyText.matchAll(/投保单号[:：]\\s*([^\\s]+)/g)).map((item) => safeText(item[1])).filter(Boolean);
+      let scope = null;
+      if (window.angular) {
+        try {
+          scope = window.angular.element(document.body).scope();
+        } catch (error) {
+          scope = null;
+        }
+      }
+      const underwriteInfo = scope && scope.underwriteInfo ? scope.underwriteInfo : {};
+      const proposal = scope && scope.proposal ? scope.proposal : {};
+      const CI = scope && scope.CI ? scope.CI : {};
+      const BI = scope && scope.BI ? scope.BI : {};
+      const DI = scope && scope.DI ? scope.DI : {};
+      const TA = scope && scope.TA ? scope.TA : {};
+      return {
+        submit_flag: safeText(scope && scope.submitFlag),
+        submit_display_mode: safeText(scope && scope.submitDisplayMode),
+        order_no: safeText(underwriteInfo.businessNo) || safeText(proposal.businessMain && proposal.businessMain.businessNo) || (orderMatch ? safeText(orderMatch[1]) : ''),
+        proposal_no_ci: safeText(underwriteInfo.proposalNoCI) || safeText(CI.contractMain && CI.contractMain.proposalNo),
+        proposal_no_bi: safeText(underwriteInfo.proposalNoBI) || safeText(BI.contractMain && BI.contractMain.proposalNo),
+        proposal_no_di: safeText(underwriteInfo.proposalNoDI) || safeText(DI.contractMain && DI.contractMain.proposalNo),
+        proposal_no_ta: safeText(underwriteInfo.proposalNoTA) || safeText(TA.contractMain && TA.contractMain.proposalNo),
+        proposal_numbers_from_text: proposalMatches,
+        submit_message_ci: safeText(underwriteInfo.submitMessageCI),
+        submit_message_bi: safeText(underwriteInfo.submitMessageBI),
+        submit_message_di: safeText(underwriteInfo.submitMessageDI),
+        submit_message_ta: safeText(underwriteInfo.submitMessageTA),
+      };
+    })()
+    """
+    try:
+        result = page.evaluate(script)
+    except PlaywrightError:
+        return {}
+    if not isinstance(result, dict):
+        return {}
+
+    proposal_numbers: dict[str, str] = {}
+    for risk_code in ("ci", "bi", "di", "ta"):
+        value = str(result.get(f"proposal_no_{risk_code}") or "").strip()
+        if value:
+            proposal_numbers[risk_code] = value
+    for index, value in enumerate(result.get("proposal_numbers_from_text") or [], start=1):
+        resolved = str(value or "").strip()
+        if resolved and resolved not in proposal_numbers.values():
+            proposal_numbers[f"text_{index}"] = resolved
+
+    normalized = {
+        "submit_flag": str(result.get("submit_flag") or "").strip(),
+        "submit_display_mode": str(result.get("submit_display_mode") or "").strip(),
+        "order_no": str(result.get("order_no") or "").strip(),
+        "proposal_numbers": proposal_numbers,
+        "submit_messages": {
+            risk_code: str(result.get(f"submit_message_{risk_code}") or "").strip()
+            for risk_code in ("ci", "bi", "di", "ta")
+            if str(result.get(f"submit_message_{risk_code}") or "").strip()
+        },
+    }
+    return normalized
+
+
+def _capture_bpic_submission_feedback(
+    page: Page,
+    *,
+    dialogs: list[dict[str, Any]],
+    dialog_start_index: int,
+) -> dict[str, Any]:
+    page_text = _page_text_sample(page, limit=4000)
+    warnings = _collect_visible_warning_lines(page)
+    modal_state = _capture_bpic_submit_modal_state(page)
+    modal_text = _capture_bpic_visible_modal_text(page)
+    underwrite_result = _capture_bpic_underwrite_result(page)
+    new_dialogs = [dict(item) for item in dialogs[dialog_start_index:]]
+    validation_feedback_texts: list[str] = []
+
+    for dialog in new_dialogs:
+        message = str(dialog.get("message") or "").strip()
+        if message:
+            validation_feedback_texts.append(message)
+    for warning in warnings:
+        if warning not in validation_feedback_texts:
+            validation_feedback_texts.append(warning)
+
+    order_no = str(underwrite_result.get("order_no") or modal_state.get("order_no") or "").strip()
+    proposal_numbers = (
+        dict(underwrite_result.get("proposal_numbers"))
+        if isinstance(underwrite_result.get("proposal_numbers"), dict)
+        else {}
+    )
+    submit_display_mode = str(
+        underwrite_result.get("submit_display_mode") or modal_state.get("submit_display_mode") or ""
+    ).strip()
+    submit_flag = str(underwrite_result.get("submit_flag") or modal_state.get("submit_flag") or "").strip()
+    submit_messages = (
+        dict(underwrite_result.get("submit_messages"))
+        if isinstance(underwrite_result.get("submit_messages"), dict)
+        else {}
+    )
+
+    if submit_display_mode in {"SUCCESS", "JustASUCCESS"} and (order_no or proposal_numbers):
+        outcome = "submitted"
+    elif submit_display_mode == "WARN" and (order_no or proposal_numbers):
+        outcome = "submitted_with_warning"
+    elif submit_display_mode == "PROGRESS":
+        outcome = "submitting_in_progress"
+    elif submit_display_mode == "ERROR" or validation_feedback_texts:
+        outcome = "validation_feedback"
+    elif order_no or proposal_numbers:
+        outcome = "order_hint"
+    else:
+        outcome = "no_feedback"
+
+    return {
+        "outcome": outcome,
+        "order_no": order_no,
+        "proposal_numbers": proposal_numbers,
+        "submit_flag": submit_flag,
+        "submit_display_mode": submit_display_mode,
+        "submit_messages": submit_messages,
+        "new_dialogs": new_dialogs,
+        "warnings": warnings,
+        "validation_feedback_texts": validation_feedback_texts[:20],
+        "modal_state": modal_state,
+        "modal_text": modal_text,
+        "page_text_sample": page_text,
+        "likely_submitted": bool(order_no or proposal_numbers),
+    }
+
+
+def _attempt_bpic_underwriting_submission(
+    page: Page,
+    *,
+    dialogs: list[dict[str, Any]],
+    dialog_start_index: int,
+    timeout_ms: int = 20000,
+) -> dict[str, Any]:
+    submit_selector = "button[ng-click='submit()']"
+    before_state = _capture_bpic_calculation_state(page)
+    before_premium_breakdown = _capture_bpic_premium_breakdown(page)
+    if bool(before_state.get("submit_disabled")):
+        feedback = _capture_bpic_submission_feedback(
+            page,
+            dialogs=dialogs,
+            dialog_start_index=dialog_start_index,
+        )
+        return {
+            "attempted": False,
+            "clicked": False,
+            "reason": "submit_not_ready",
+            "before_state": before_state,
+            "after_state": before_state,
+            "before_premium_breakdown": before_premium_breakdown,
+            "after_premium_breakdown": before_premium_breakdown,
+            "feedback": feedback,
+        }
+
+    try:
+        page.locator(submit_selector).first.click()
+    except PlaywrightError as exc:
+        return {
+            "attempted": True,
+            "clicked": False,
+            "reason": "submit_click_failed",
+            "before_state": before_state,
+            "after_state": before_state,
+            "before_premium_breakdown": before_premium_breakdown,
+            "after_premium_breakdown": before_premium_breakdown,
+            "error": str(exc),
+        }
+
+    wait_rounds = max(1, int(timeout_ms / 1000))
+    after_state = before_state
+    after_premium_breakdown = before_premium_breakdown
+    feedback = _capture_bpic_submission_feedback(
+        page,
+        dialogs=dialogs,
+        dialog_start_index=dialog_start_index,
+    )
+    reason = "timeout_waiting_final_feedback"
+    for _ in range(wait_rounds):
+        page.wait_for_timeout(1000)
+        after_state = _capture_bpic_calculation_state(page)
+        after_premium_breakdown = _capture_bpic_premium_breakdown(page)
+        feedback = _capture_bpic_submission_feedback(
+            page,
+            dialogs=dialogs,
+            dialog_start_index=dialog_start_index,
+        )
+        if feedback["outcome"] in {"submitted", "submitted_with_warning"}:
+            reason = "submitted"
+            break
+        if feedback["outcome"] == "order_hint":
+            reason = "order_hint"
+            break
+        if feedback["outcome"] == "validation_feedback":
+            reason = "validation_feedback"
+            break
+        if feedback["outcome"] == "submitting_in_progress":
+            continue
+
+    return {
+        "attempted": True,
+        "clicked": True,
+        "reason": reason,
+        "before_state": before_state,
+        "after_state": after_state,
+        "before_premium_breakdown": before_premium_breakdown,
+        "after_premium_breakdown": after_premium_breakdown,
+        "feedback": feedback,
+    }
+
+
+def _payment_search_url(start_url: str) -> str:
+    if "#/" not in start_url:
+        return start_url.rstrip("/") + "/#/paymentSearch/online/proposal/"
+    prefix = start_url.split("#/", 1)[0]
+    return f"{prefix}#/paymentSearch/online/proposal/"
+
+
+def _payment_manage_url(start_url: str) -> str:
+    if "#/" not in start_url:
+        return start_url.rstrip("/") + "/#/paymentSearch/payManage/"
+    prefix = start_url.split("#/", 1)[0]
+    return f"{prefix}#/paymentSearch/payManage/"
+
+
+def _latest_context_page(page: Page) -> Page:
+    context = page.context
+    pages = list(getattr(context, "pages", []) or [])
+    if not pages:
+        return page
+    return pages[-1]
+
+
+def _capture_bpic_payment_page_state(page: Page) -> dict[str, Any]:
+    page_text = _page_text_sample(page, limit=3000)
+    return {
+        "page_url": page.url,
+        "page_text_sample": page_text,
+        "has_order_input": page.locator("input[placeholder='订单号']").count() > 0,
+        "has_proposal_input": page.locator("input[placeholder='投保单号']").count() > 0,
+        "has_charge_button": page.locator("button:has-text('收保费')").count() > 0,
+        "has_pay_manage_dropdown": page.locator("button:has-text('操作')").count() > 0,
+        "has_qr_container": any(
+            page.locator(selector).count() > 0 for selector in ("#wechatqrcode", "#wechatqrcode img", "#wechatqrcode canvas")
+        ),
+    }
+
+
+def _click_bpic_payment_query_button(page: Page) -> dict[str, Any]:
+    candidate_selectors = (
+        "form:has(input[placeholder='订单号']) a div.btn",
+        "form:has(input[placeholder='订单号']) div.btn",
+        "form:has(input[placeholder='订单号']) a",
+    )
+    for selector in candidate_selectors:
+        locator = page.locator(selector)
+        try:
+            count = locator.count()
+        except PlaywrightError as exc:
+            return {"ok": False, "reason": "count_failed", "detail": str(exc), "selector": selector}
+        for index in range(count):
+            candidate = locator.nth(index)
+            try:
+                text = _normalized_text(candidate.inner_text())
+                visible = candidate.is_visible()
+            except PlaywrightError:
+                continue
+            if not visible or text != "查询":
+                continue
+            try:
+                candidate.click(force=True)
+            except PlaywrightError as exc:
+                try:
+                    clicked = candidate.evaluate(
+                        """
+                        (el) => {
+                          if (!el) return false;
+                          el.click();
+                          return true;
+                        }
+                        """
+                    )
+                except PlaywrightError:
+                    clicked = False
+                if not clicked:
+                    return {"ok": False, "reason": "click_failed", "detail": str(exc), "selector": selector, "label": text}
+            return {"ok": True, "label": text, "selector": selector}
+    return {"ok": False, "reason": "button_not_found", "label": "查询"}
+
+
+def _click_bpic_confirm_payment(page: Page) -> dict[str, Any]:
+    primary_result = _click_first_visible_button(
+        page,
+        labels=("确认支付",),
+        selector="button, a, div.btn, input[type='button'], input[type='submit']",
+    )
+    if primary_result.get("ok"):
+        return primary_result
+    try:
+        fallback_result = page.evaluate(
+            """
+            (() => {
+              const selectors = [
+                "button",
+                "input[type='button']",
+                "input[type='submit']",
+                "a",
+                "div.btn",
+                "[role='button']"
+              ];
+              const controls = Array.from(document.querySelectorAll(selectors.join(",")));
+              const normalized = (value) => (value || "").replace(/\\s+/g, "").trim();
+              for (const el of controls) {
+                const text = normalized(el.innerText || el.textContent || "");
+                const value = normalized(el.getAttribute("value") || "");
+                const ariaLabel = normalized(el.getAttribute("aria-label") || "");
+                const title = normalized(el.getAttribute("title") || "");
+                const label = text || value || ariaLabel || title;
+                if (label !== "确认支付") {
+                  continue;
+                }
+                try {
+                  el.click();
+                  return { ok: true, label, strategy: "dom_click" };
+                } catch (error) {
+                  return { ok: false, reason: "dom_click_failed", detail: String(error || "") };
+                }
+              }
+              return { ok: false, reason: "button_not_found" };
+            })()
+            """
+        )
+    except PlaywrightError as exc:
+        return {
+            "ok": False,
+            "reason": str(primary_result.get("reason") or "button_not_found"),
+            "detail": primary_result.get("detail"),
+            "fallback_error": str(exc),
+        }
+    if isinstance(fallback_result, dict) and fallback_result.get("ok"):
+        return dict(fallback_result)
+    result: dict[str, Any] = dict(primary_result)
+    if isinstance(fallback_result, dict):
+        result["fallback_result"] = fallback_result
+    return result
+
+
+def _ensure_first_payment_result_selected(page: Page) -> dict[str, Any]:
+    locator = page.locator("tbody input[type='checkbox'], table input[type='checkbox'], input[type='checkbox']")
+    try:
+        count = locator.count()
+    except PlaywrightError as exc:
+        return {"ok": False, "reason": "count_failed", "detail": str(exc)}
+    for index in range(count):
+        candidate = locator.nth(index)
+        try:
+            if not candidate.is_visible():
+                continue
+            if not candidate.is_checked():
+                candidate.check(force=True)
+            return {"ok": True, "index": index}
+        except PlaywrightError:
+            continue
+    return {"ok": False, "reason": "checkbox_not_found"}
+
+
+def _capture_bpic_payment_qr_artifacts(
+    page: Page,
+    *,
+    qr_image_path: Path,
+    qr_share_image_path: Path,
+    page_screenshot_path: Path,
+    page_html_path: Path,
+    last_pay_deadline: str | None,
+) -> dict[str, Any]:
+    page.screenshot(path=str(page_screenshot_path), full_page=True)
+    page_html_path.write_text(page.content(), encoding="utf-8")
+
+    qr_bytes: bytes | None = None
+    qr_source = ""
+    try:
+        qr_data_url = page.evaluate(
+            """
+            (() => {
+              const img = document.querySelector('#wechatqrcode img');
+              if (img && img.src) {
+                return img.src;
+              }
+              const canvas = document.querySelector('#wechatqrcode canvas');
+              if (canvas && typeof canvas.toDataURL === 'function') {
+                return canvas.toDataURL('image/png');
+              }
+              const qrLikeImage = Array.from(document.querySelectorAll('img')).find((node) => {
+                const src = node && typeof node.src === 'string' ? node.src : '';
+                if (!src.startsWith('data:image/')) {
+                  return false;
+                }
+                return !!node.closest('#qrcode_left, .qrcode_left, .qrcode_out, .qrcode_all');
+              });
+              if (qrLikeImage && qrLikeImage.src) {
+                return qrLikeImage.src;
+              }
+              return '';
+            })()
+            """
+        )
+    except PlaywrightError:
+        qr_data_url = ""
+
+    if isinstance(qr_data_url, str) and qr_data_url.startswith("data:image/"):
+        try:
+            qr_bytes = _decode_data_url(qr_data_url)
+            qr_source = "data_url"
+        except ValueError:
+            qr_bytes = None
+
+    if qr_bytes is None:
+        for selector in (
+            "#wechatqrcode",
+            "#wechatqrcode img",
+            "#wechatqrcode canvas",
+            "#qrcode_left img[src^='data:image/']",
+            ".qrcode_left img[src^='data:image/']",
+            ".qrcode_out img[src^='data:image/']",
+        ):
+            locator = page.locator(selector)
+            try:
+                if locator.count() > 0 and locator.first.is_visible():
+                    locator.first.screenshot(path=str(qr_image_path))
+                    qr_source = selector
+                    break
+            except PlaywrightError:
+                continue
+    else:
+        qr_image_path.write_bytes(qr_bytes)
+
+    if not qr_image_path.exists():
+        return {
+            "ok": False,
+            "reason": "qr_not_found",
+            "page_url": page.url,
+            "page_screenshot_path": str(page_screenshot_path),
+            "page_html_path": str(page_html_path),
+            "page_text_sample": _page_text_sample(page, limit=2000),
+        }
+
+    qr_share_source = ""
+    for selector in (".qrcode_all", ".qrcode_out", "#wechatqrcode"):
+        locator = page.locator(selector)
+        try:
+            if locator.count() > 0 and locator.first.is_visible():
+                locator.first.screenshot(path=str(qr_share_image_path))
+                qr_share_source = selector
+                break
+        except PlaywrightError:
+            continue
+    if not qr_share_image_path.exists() and _crop_non_white_region_from_image(
+        source_image_path=page_screenshot_path,
+        target_image_path=qr_share_image_path,
+    ):
+        qr_share_source = "page_screenshot_crop"
+    if not qr_share_image_path.exists():
+        _build_qr_share_image(
+            qr_image_path=qr_image_path,
+            share_image_path=qr_share_image_path,
+            qr_expires_at=last_pay_deadline,
+        )
+        qr_share_source = "generated_from_qr"
+    return {
+        "ok": True,
+        "reason": "qr_captured",
+        "page_url": page.url,
+        "last_pay_deadline": last_pay_deadline,
+        "qr_source": qr_source,
+        "qr_share_source": qr_share_source,
+        "qr_image_path": str(qr_image_path),
+        "qr_share_image_path": str(qr_share_image_path),
+        "page_screenshot_path": str(page_screenshot_path),
+        "page_html_path": str(page_html_path),
+    }
+
+
+def _attempt_bpic_payment_qr_flow(
+    page: Page,
+    *,
+    base_url: str,
+    order_no: str,
+    proposal_no: str | None,
+    output_dir: Path,
+    dialogs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    payment_page = page.context.new_page()
+    _attach_dialog_collector(payment_page, dialogs)
+    payment_search_target = _payment_search_url(base_url)
+    payment_manage_target = _payment_manage_url(base_url)
+    steps: list[dict[str, Any]] = []
+    active_page = payment_page
+    last_pay_deadline: str | None = None
+    try:
+        active_page.goto(payment_search_target, wait_until="domcontentloaded", timeout=120000)
+        active_page.wait_for_timeout(3000)
+        steps.append(
+            {
+                "action": "goto_payment_search",
+                "url": payment_search_target,
+                "state": _capture_bpic_payment_page_state(active_page),
+            }
+        )
+
+        order_input_applied = _set_input_value(active_page, "input[placeholder='订单号']", order_no)
+        steps.append(
+            {
+                "action": "set_input",
+                "selector": "input[placeholder='订单号']",
+                "value": order_no,
+                "applied": order_input_applied,
+            }
+        )
+        if not order_input_applied:
+            return {
+                "ok": False,
+                "reason": "order_input_not_found",
+                "payment_search_url": payment_search_target,
+                "steps": steps,
+            }
+
+        if proposal_no:
+            proposal_input_applied = _set_input_value(active_page, "input[placeholder='投保单号']", proposal_no)
+            steps.append(
+                {
+                    "action": "set_input",
+                    "selector": "input[placeholder='投保单号']",
+                    "value": proposal_no,
+                    "applied": proposal_input_applied,
+                }
+            )
+
+        query_result = _click_bpic_payment_query_button(active_page)
+        steps.append({"action": "click_query", "result": query_result})
+        if not query_result.get("ok"):
+            return {
+                "ok": False,
+                "reason": "payment_query_not_found",
+                "payment_search_url": payment_search_target,
+                "steps": steps,
+            }
+
+        active_page.wait_for_timeout(4000)
+        steps.append({"action": "query_result_state", "state": _capture_bpic_payment_page_state(active_page)})
+
+        checkbox_result = _ensure_first_payment_result_selected(active_page)
+        steps.append({"action": "select_payment_row", "result": checkbox_result})
+        if not checkbox_result.get("ok"):
+            return {
+                "ok": False,
+                "reason": "payment_result_not_selectable",
+                "steps": steps,
+                "page_text_sample": _page_text_sample(active_page, limit=2000),
+            }
+
+        charge_result = _click_first_visible_button(
+            active_page,
+            labels=("收保费",),
+            selector="button, a, div.btn, input[type='button']",
+        )
+        steps.append({"action": "click_charge", "result": charge_result})
+        if not charge_result.get("ok"):
+            return {
+                "ok": False,
+                "reason": "charge_button_not_found",
+                "steps": steps,
+            }
+
+        active_page.wait_for_timeout(2500)
+        active_page = _latest_context_page(active_page)
+        _attach_dialog_collector(active_page, dialogs)
+        steps.append(
+            {
+                "action": "after_charge_state",
+                "page_url": active_page.url,
+                "state": _capture_bpic_payment_page_state(active_page),
+            }
+        )
+
+        online_result = _click_first_visible_button(
+            active_page,
+            labels=("在线支付", "二维码支付"),
+            selector="button, a, li a, div.btn, input[type='button']",
+        )
+        steps.append({"action": "click_online_pay", "result": online_result})
+        if not online_result.get("ok"):
+            active_page.goto(payment_manage_target, wait_until="domcontentloaded", timeout=120000)
+            active_page.wait_for_timeout(3000)
+            steps.append(
+                {
+                    "action": "goto_payment_manage",
+                    "url": payment_manage_target,
+                    "state": _capture_bpic_payment_page_state(active_page),
+                }
+            )
+            online_result = _click_first_visible_button(
+                active_page,
+                labels=("二维码支付", "在线支付"),
+                selector="button, a, li a, div.btn, input[type='button']",
+            )
+            steps.append({"action": "click_online_pay_retry", "result": online_result})
+            if not online_result.get("ok"):
+                return {
+                    "ok": False,
+                    "reason": "online_pay_button_not_found",
+                    "steps": steps,
+                    "page_text_sample": _page_text_sample(active_page, limit=2000),
+                }
+
+        active_page.wait_for_timeout(2500)
+        active_page = _latest_context_page(active_page)
+        _attach_dialog_collector(active_page, dialogs)
+        steps.append(
+            {
+                "action": "after_online_pay_state",
+                "page_url": active_page.url,
+                "state": _capture_bpic_payment_page_state(active_page),
+            }
+        )
+
+        confirm_result = _click_bpic_confirm_payment(active_page)
+        steps.append({"action": "click_confirm_pay", "result": confirm_result})
+        if not confirm_result.get("ok"):
+            return {
+                "ok": False,
+                "reason": "confirm_pay_button_not_found",
+                "steps": steps,
+                "page_text_sample": _page_text_sample(active_page, limit=2000),
+            }
+
+        active_page.wait_for_timeout(4000)
+        active_page = _latest_context_page(active_page)
+        _attach_dialog_collector(active_page, dialogs)
+
+        payment_page_text = _page_text_sample(active_page, limit=4000)
+        last_pay_match = None
+        if payment_page_text:
+            last_pay_match = re.search(r"请于\\s*([^\\n]+?)\\s*之前", payment_page_text)
+        if last_pay_match:
+            last_pay_deadline = str(last_pay_match.group(1)).strip()
+
+        qr_result = _capture_bpic_payment_qr_artifacts(
+            active_page,
+            qr_image_path=output_dir / "payment-qr.png",
+            qr_share_image_path=output_dir / "payment-qr-share.png",
+            page_screenshot_path=output_dir / "payment-qr-page.png",
+            page_html_path=output_dir / "payment-qr-page.html",
+            last_pay_deadline=last_pay_deadline,
+        )
+        steps.append({"action": "capture_payment_qr", "result": qr_result})
+        if not qr_result.get("ok"):
+            return {
+                "ok": False,
+                "reason": str(qr_result.get("reason") or "payment_qr_capture_failed"),
+                "steps": steps,
+                "page_url": active_page.url,
+            }
+
+        return {
+            "ok": True,
+            "reason": "payment_qr_captured",
+            "order_no": order_no,
+            "proposal_no": proposal_no,
+            "last_pay_deadline": last_pay_deadline,
+            "payment_search_url": payment_search_target,
+            "steps": steps,
+            **qr_result,
+        }
+    except PlaywrightError as exc:
+        snapshot_page = active_page if isinstance(active_page, Page) else payment_page
+        error_screenshot_path = output_dir / "payment-flow-error.png"
+        error_html_path = output_dir / "payment-flow-error.html"
+        try:
+            snapshot_page.screenshot(path=str(error_screenshot_path), full_page=True)
+        except PlaywrightError:
+            pass
+        try:
+            error_html_path.write_text(snapshot_page.content(), encoding="utf-8")
+        except PlaywrightError:
+            pass
+        return {
+            "ok": False,
+            "reason": "payment_flow_exception",
+            "error": str(exc),
+            "order_no": order_no,
+            "proposal_no": proposal_no,
+            "payment_search_url": payment_search_target,
+            "page_url": snapshot_page.url,
+            "page_text_sample": _page_text_sample(snapshot_page, limit=3000),
+            "error_screenshot_path": str(error_screenshot_path) if error_screenshot_path.exists() else None,
+            "error_html_path": str(error_html_path) if error_html_path.exists() else None,
+            "steps": steps,
+        }
+    finally:
+        try:
+            payment_page.close()
+        except PlaywrightError:
+            pass
+
+
 def _infer_motorcycle_energy_label(vehicle_model: str | None) -> str:
     model = (vehicle_model or "").strip()
     if "电" in model:
@@ -2648,7 +3456,13 @@ def _missing_bpic_motorcycle_materials(received_materials: list[str] | None) -> 
     return missing
 
 
-def _click_first_visible_button(root: Any, *, labels: tuple[str, ...], selector: str = "button, a, input[type='button']") -> dict[str, Any]:
+def _click_first_visible_button(
+    root: Any,
+    *,
+    labels: tuple[str, ...],
+    selector: str = "button, a, input[type='button']",
+    exact_match: bool = False,
+) -> dict[str, Any]:
     locator = root.locator(selector)
     try:
         count = locator.count()
@@ -2657,13 +3471,28 @@ def _click_first_visible_button(root: Any, *, labels: tuple[str, ...], selector:
     for index in range(count):
         candidate = locator.nth(index)
         try:
-            text = _normalized_text(candidate.inner_text())
             visible = candidate.is_visible()
         except PlaywrightError:
             continue
         if not visible:
             continue
-        if labels and not any(label in text for label in labels):
+        text = ""
+        try:
+            text = _normalized_text(candidate.inner_text())
+        except PlaywrightError:
+            text = ""
+        if not text:
+            for attr in ("value", "aria-label", "title", "alt"):
+                try:
+                    attr_value = _normalized_text(candidate.get_attribute(attr) or "")
+                except PlaywrightError:
+                    attr_value = ""
+                if attr_value:
+                    text = attr_value
+                    break
+        if labels and exact_match and not any(label == text for label in labels):
+            continue
+        if labels and not exact_match and not any(label in text for label in labels):
             continue
         try:
             candidate.click()
@@ -3287,6 +4116,32 @@ def _build_qr_share_image(
 
     share_image_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(share_image_path)
+
+
+def _crop_non_white_region_from_image(
+    *,
+    source_image_path: Path,
+    target_image_path: Path,
+    padding: int = 8,
+) -> bool:
+    if not source_image_path.exists():
+        return False
+    image = Image.open(source_image_path).convert("RGB")
+    background = Image.new("RGB", image.size, "white")
+    diff = ImageChops.difference(image, background)
+    bbox = diff.getbbox()
+    if bbox is None:
+        return False
+    left = max(0, bbox[0] - padding)
+    top = max(0, bbox[1] - padding)
+    right = min(image.width, bbox[2] + padding)
+    bottom = min(image.height, bbox[3] + padding)
+    cropped = image.crop((left, top, right, bottom))
+    if cropped.width <= 0 or cropped.height <= 0:
+        return False
+    target_image_path.parent.mkdir(parents=True, exist_ok=True)
+    cropped.save(target_image_path)
+    return True
 
 
 def _looks_auth_related(name: str) -> bool:
@@ -4631,6 +5486,8 @@ class BpicMotorAdapter:
         mobile: str | None = None,
         include_accident: bool = False,
         accident_amount: int | None = None,
+        submit_underwriting: bool = False,
+        fetch_payment_qr: bool = False,
     ) -> dict[str, Any]:
         missing = self.configuration_requirements()
         if missing:
@@ -4677,12 +5534,21 @@ class BpicMotorAdapter:
             }
 
         target_url = _proposalnew_url(self.base_url)
-        output_dir = (self.diagnostics_dir / "motorcycle_draft" / _timestamp_label()).resolve()
+        flow_dir_name = "motorcycle_payment_qr" if submit_underwriting else "motorcycle_draft"
+        output_dir = (self.diagnostics_dir / flow_dir_name / _timestamp_label()).resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
         dialogs: list[dict[str, Any]] = []
         steps: list[dict[str, Any]] = []
         stages: list[dict[str, Any]] = []
         wait_for_manual_close = False
+        premium_calculation: dict[str, Any] = {}
+        underwriting_submission: dict[str, Any] | None = None
+        payment_qr_result: dict[str, Any] | None = None
+        normalized_vehicle_profile: dict[str, Any] = {}
+        resolved_mobile: str | None = None
+        resolved_policy_email: str | None = None
+        resolved_postal_code = str(postal_code or "").strip() or BPIC_MOTORCYCLE_TEST_DEFAULTS["postal_code"]
+        automation_exception: dict[str, Any] | None = None
         accident_catalog = self._load_accident_product_catalog()
         accident_resolution: dict[str, Any] | None = None
         if include_accident:
@@ -4715,14 +5581,14 @@ class BpicMotorAdapter:
                 result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
                 return payload
 
-        with sync_playwright() as playwright:
-            browser = playwright.firefox.launch(headless=headless)
-            try:
-                context = browser.new_context(
-                    storage_state=str(self.storage_state_path),
-                    viewport={"width": 1600, "height": 2200},
-                )
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.firefox.launch(headless=headless)
                 try:
+                    context = browser.new_context(
+                        storage_state=str(self.storage_state_path),
+                        viewport={"width": 1600, "height": 2200},
+                    )
                     page = context.new_page()
                     page.on(
                         "dialog",
@@ -5277,18 +6143,106 @@ class BpicMotorAdapter:
                             stage_name="after_premium_calculation_attempt",
                         )
                     )
-                    wait_for_manual_close = not headless
-                finally:
+                    if submit_underwriting:
+                        underwriting_submission = _attempt_bpic_underwriting_submission(
+                            page,
+                            dialogs=dialogs,
+                            dialog_start_index=len(dialogs),
+                        )
+                        steps.append(
+                            {
+                                "action": "submit_underwriting",
+                                "result": underwriting_submission,
+                            }
+                        )
+                        stages.append(
+                            self._capture_motorcycle_draft_stage(
+                                page,
+                                output_dir=output_dir,
+                                stage_name="after_underwriting_submission_attempt",
+                            )
+                        )
+
+                        submission_feedback = underwriting_submission.get("feedback") if isinstance(underwriting_submission, dict) else {}
+                        submission_order_no = (
+                            str(submission_feedback.get("order_no") or "").strip()
+                            if isinstance(submission_feedback, dict)
+                            else ""
+                        )
+                        submission_proposal_numbers = (
+                            dict(submission_feedback.get("proposal_numbers"))
+                            if isinstance(submission_feedback, dict)
+                            and isinstance(submission_feedback.get("proposal_numbers"), dict)
+                            else {}
+                        )
+                        primary_proposal_no = next(
+                            (str(item).strip() for item in submission_proposal_numbers.values() if str(item).strip()),
+                            None,
+                        )
+                        if fetch_payment_qr and submission_order_no:
+                            payment_qr_result = _attempt_bpic_payment_qr_flow(
+                                page,
+                                base_url=self.base_url,
+                                order_no=submission_order_no,
+                                proposal_no=primary_proposal_no,
+                                output_dir=output_dir,
+                                dialogs=dialogs,
+                            )
+                            steps.append(
+                                {
+                                    "action": "capture_payment_qr",
+                                    "result": payment_qr_result,
+                                }
+                            )
+                        wait_for_manual_close = not headless
                     if wait_for_manual_close:
                         _wait_for_visible_draft_confirmation()
                     context.close()
-            finally:
-                browser.close()
+                finally:
+                    browser.close()
+        except Exception as exc:
+            automation_exception = {
+                "type": type(exc).__name__,
+                "message": str(exc),
+                "traceback": traceback.format_exc(),
+            }
 
-        result_path = output_dir / "draft-result.json"
+        result_filename = "payment-qr-result.json" if submit_underwriting else "draft-result.json"
+        result_path = output_dir / result_filename
+        if automation_exception is not None:
+            status = "automation_failed"
+            summary = "BPIC motorcycle automation failed before the final result payload could be completed."
+        elif submit_underwriting:
+            submit_feedback = underwriting_submission.get("feedback") if isinstance(underwriting_submission, dict) else {}
+            submit_order_no = (
+                str(submit_feedback.get("order_no") or "").strip()
+                if isinstance(submit_feedback, dict)
+                else ""
+            )
+            submit_proposal_numbers = (
+                dict(submit_feedback.get("proposal_numbers"))
+                if isinstance(submit_feedback, dict) and isinstance(submit_feedback.get("proposal_numbers"), dict)
+                else {}
+            )
+            if isinstance(payment_qr_result, dict) and payment_qr_result.get("ok"):
+                status = "completed"
+                summary = "BPIC motorcycle underwriting submission completed and payment QR was saved."
+            elif submit_order_no or submit_proposal_numbers:
+                status = "submitted_without_payment_qr" if fetch_payment_qr else "submitted"
+                summary = (
+                    "BPIC motorcycle underwriting submission completed, but payment QR capture did not finish."
+                    if fetch_payment_qr
+                    else "BPIC motorcycle underwriting submission completed."
+                )
+            else:
+                status = "submission_incomplete"
+                summary = "BPIC motorcycle underwriting submission did not reach a confirmed final state."
+        else:
+            status = "completed"
+            summary = "BPIC motorcycle draft automation completed, attempted premium calculation, and stopped before submission."
         payload = {
-            "status": "completed",
-            "summary": "BPIC motorcycle draft automation completed, attempted premium calculation, and stopped before submission.",
+            "status": status,
+            "summary": summary,
             "generated_at": datetime.now(HK_TZ).isoformat(),
             "carrier_code": self.carrier_code,
             "target_url": target_url,
@@ -5308,6 +6262,8 @@ class BpicMotorAdapter:
                 "include_accident": include_accident,
                 "accident_amount": accident_resolution.get("resolved_amount") if isinstance(accident_resolution, dict) else None,
                 "accident_package": accident_resolution.get("package") if isinstance(accident_resolution, dict) else None,
+                "submit_underwriting": submit_underwriting,
+                "fetch_payment_qr": fetch_payment_qr,
             },
             "accident_catalog": {
                 "source_path": accident_catalog.get("source_path"),
@@ -5315,6 +6271,9 @@ class BpicMotorAdapter:
             },
             "accident_resolution": accident_resolution,
             "premium_calculation": premium_calculation,
+            "underwriting_submission": underwriting_submission,
+            "payment_qr": payment_qr_result,
+            "automation_exception": automation_exception,
             "steps": steps,
             "dialogs": dialogs,
             "stages": stages,
@@ -5323,6 +6282,35 @@ class BpicMotorAdapter:
         }
         result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return payload
+
+    def run_motorcycle_payment_qr(
+        self,
+        *,
+        data_dir: Path,
+        headless: bool = True,
+        department_name: str = BPIC_MOTORCYCLE_TEST_DEFAULTS["department_name"],
+        agent_name: str = BPIC_MOTORCYCLE_TEST_DEFAULTS["agent_name"],
+        handler_name: str = BPIC_MOTORCYCLE_TEST_DEFAULTS["handler_name"],
+        policy_email: str | None = None,
+        postal_code: str = BPIC_MOTORCYCLE_TEST_DEFAULTS["postal_code"],
+        mobile: str | None = None,
+        include_accident: bool = False,
+        accident_amount: int | None = None,
+    ) -> dict[str, Any]:
+        return self.run_motorcycle_draft(
+            data_dir=data_dir,
+            headless=headless,
+            department_name=department_name,
+            agent_name=agent_name,
+            handler_name=handler_name,
+            policy_email=policy_email,
+            postal_code=postal_code,
+            mobile=mobile,
+            include_accident=include_accident,
+            accident_amount=accident_amount,
+            submit_underwriting=True,
+            fetch_payment_qr=True,
+        )
 
     def _capture_motorcycle_draft_stage(
         self,
