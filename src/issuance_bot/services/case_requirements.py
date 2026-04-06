@@ -8,12 +8,48 @@ from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
 
 
 DEFAULT_REQUIRED_MATERIALS = ("id_card", "vehicle_license")
+DEFAULT_REQUIRED_MATERIAL_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "requirement_key": "applicant_identity",
+        "display_name": "投保人身份证",
+        "operator": "all_of",
+        "materials": [{"material_code": "id_card", "min_count": 1}],
+    },
+    {
+        "requirement_key": "vehicle_identity",
+        "display_name": "车辆主证件",
+        "operator": "one_of",
+        "materials": [
+            {"material_code": "vehicle_license", "registration_state": "registered"},
+            {"material_code": "vehicle_certificate", "registration_state": "unregistered"},
+        ],
+    },
+)
 ACCIDENT_AMOUNT_PATTERNS = (
     re.compile(r"意外险[^\d]{0,8}(\d{2,4})"),
     re.compile(r"(\d{2,4})[^\d\n]{0,8}意外险"),
     re.compile(r"出[^\d]{0,3}(\d{2,4})(?:元)?"),
 )
 MOBILE_PATTERN = re.compile(r"(?<!\d)(1[3-9]\d{9})(?!\d)")
+MOTORCYCLE_LICENSE_CATEGORY_CODE_PATTERN = re.compile(r"(M11|M12|M13|M14|M15|M21|M22)", re.IGNORECASE)
+MOTORCYCLE_CATEGORY_CLASS_BY_CODE: dict[str, str] = {
+    "M11": "ordinary_motorcycle",
+    "M12": "light_motorcycle",
+    "M13": "ordinary_motorcycle",
+    "M14": "ordinary_motorcycle",
+    "M15": "ordinary_motorcycle",
+    "M21": "ordinary_motorcycle",
+    "M22": "light_motorcycle",
+}
+MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE: dict[str, str] = {
+    "M11": "普通正三轮摩托车",
+    "M12": "轻便正三轮摩托车",
+    "M13": "正三轮载客摩托车",
+    "M14": "正三轮载货摩托车",
+    "M15": "侧三轮摩托车",
+    "M21": "普通二轮摩托车",
+    "M22": "轻便二轮摩托车",
+}
 
 
 def extract_explicit_accident_amount_from_text(text: str) -> int | None:
@@ -46,6 +82,7 @@ class CaseRequirementsConfig:
     insurance_product_line: str = "motorcycle"
     default_accident_insurance_amount: int = 200
     required_materials: tuple[str, ...] = DEFAULT_REQUIRED_MATERIALS
+    required_material_specs: tuple[dict[str, Any], ...] = DEFAULT_REQUIRED_MATERIAL_SPECS
 
 
 @dataclass(slots=True)
@@ -58,10 +95,13 @@ class CaseRequirementsSummary:
     material_requirements_ready: bool
     required_fields_ready: bool
     required_materials: list[str]
+    required_material_specs: list[dict[str, Any]]
     received_materials: list[str]
     missing_materials: list[str]
+    missing_material_specs: list[dict[str, Any]]
     extracted_fields: dict[str, Any]
     field_sources: dict[str, Any]
+    vehicle_profile: dict[str, Any]
 
 
 @dataclass(slots=True)
@@ -77,11 +117,8 @@ class CaseRequirementsBuilder:
     ) -> CaseRequirementsSummary:
         text_fragments = self._collect_texts(events)
         accident_amount, amount_source = self._extract_accident_amount(text_fragments, existing_case=existing_case)
-        required_materials = (
-            list(existing_case.required_materials_json)
-            if existing_case and existing_case.required_materials_json
-            else list(self.config.required_materials)
-        )
+        required_material_specs = self._resolve_required_material_specs(existing_case=existing_case)
+        required_materials = self._material_summary_from_specs(required_material_specs)
         received_materials = (
             list(existing_case.received_materials_json)
             if existing_case and existing_case.received_materials_json
@@ -91,6 +128,7 @@ class CaseRequirementsBuilder:
         field_sources = dict(existing_case.field_sources_json) if existing_case else {}
         customer_display_name: str | None = existing_case.customer_display_name if existing_case else None
         contact_mobile = self._extract_existing_contact_mobile(existing_case)
+        vehicle_profile = self._extract_existing_vehicle_profile(existing_case, extracted_fields=extracted_fields)
         explicit_mobile = extract_mobile_number_from_texts(text_fragments)
         if explicit_mobile:
             contact_mobile = explicit_mobile
@@ -105,16 +143,25 @@ class CaseRequirementsBuilder:
                 field_sources[f"material:{doc_type}"] = "ocr"
             if customer_display_name is None:
                 customer_display_name = self._extract_customer_name(result)
+            vehicle_profile = self._merge_vehicle_profile(result=result, vehicle_profile=vehicle_profile)
 
-        missing_materials = [material for material in required_materials if material not in received_materials]
+        missing_material_specs = self._compute_missing_material_specs(
+            required_material_specs=required_material_specs,
+            received_materials=received_materials,
+        )
+        missing_materials = self._missing_material_summary_from_specs(missing_material_specs)
         if contact_mobile:
             extracted_fields["contact_mobile"] = contact_mobile
             if explicit_mobile:
                 field_sources["contact_mobile"] = "chat_explicit"
             elif "contact_mobile" not in field_sources:
                 field_sources["contact_mobile"] = "existing_case"
+        if vehicle_profile:
+            extracted_fields["vehicle_profile"] = vehicle_profile
+            if "vehicle_profile" not in field_sources:
+                field_sources["vehicle_profile"] = "ocr"
         field_sources["accident_insurance_amount"] = amount_source
-        material_requirements_ready = not missing_materials
+        material_requirements_ready = not missing_material_specs
         required_fields_ready = material_requirements_ready and bool(contact_mobile)
 
         return CaseRequirementsSummary(
@@ -126,10 +173,13 @@ class CaseRequirementsBuilder:
             material_requirements_ready=material_requirements_ready,
             required_fields_ready=required_fields_ready,
             required_materials=required_materials,
+            required_material_specs=required_material_specs,
             received_materials=received_materials,
             missing_materials=missing_materials,
+            missing_material_specs=missing_material_specs,
             extracted_fields=extracted_fields,
             field_sources=field_sources,
+            vehicle_profile=vehicle_profile,
         )
 
     @staticmethod
@@ -185,3 +235,346 @@ class CaseRequirementsBuilder:
         if isinstance(value, str) and value.strip():
             return value.strip()
         return None
+
+    def _resolve_required_material_specs(self, *, existing_case: IssuanceCase | None) -> list[dict[str, Any]]:
+        if existing_case is not None and existing_case.required_material_specs_json:
+            return [dict(spec) for spec in existing_case.required_material_specs_json if isinstance(spec, dict)]
+
+        if existing_case is not None and existing_case.required_materials_json:
+            existing_required = [str(item) for item in existing_case.required_materials_json if str(item).strip()]
+            if self._is_legacy_motorcycle_default(existing_required):
+                return [dict(spec) for spec in self.config.required_material_specs]
+            return self._legacy_specs_from_required_materials(existing_required)
+
+        if (
+            self.config.required_materials != DEFAULT_REQUIRED_MATERIALS
+            and self.config.required_material_specs == DEFAULT_REQUIRED_MATERIAL_SPECS
+        ):
+            return self._legacy_specs_from_required_materials(list(self.config.required_materials))
+
+        return [dict(spec) for spec in self.config.required_material_specs]
+
+    @staticmethod
+    def _is_legacy_motorcycle_default(required_materials: list[str]) -> bool:
+        return set(required_materials) == {"id_card", "vehicle_license"}
+
+    @staticmethod
+    def _legacy_specs_from_required_materials(required_materials: list[str]) -> list[dict[str, Any]]:
+        specs: list[dict[str, Any]] = []
+        for material in required_materials:
+            specs.append(
+                {
+                    "requirement_key": f"legacy_{material}",
+                    "display_name": material,
+                    "operator": "all_of",
+                    "materials": [{"material_code": material, "min_count": 1}],
+                }
+            )
+        return specs
+
+    @staticmethod
+    def _material_summary_from_specs(required_material_specs: list[dict[str, Any]]) -> list[str]:
+        summary: list[str] = []
+        for spec in required_material_specs:
+            material_code = CaseRequirementsBuilder._primary_material_code(spec)
+            if material_code and material_code not in summary:
+                summary.append(material_code)
+        return summary
+
+    @staticmethod
+    def _missing_material_summary_from_specs(missing_material_specs: list[dict[str, Any]]) -> list[str]:
+        summary: list[str] = []
+        for spec in missing_material_specs:
+            material_code = CaseRequirementsBuilder._primary_material_code(spec)
+            if material_code and material_code not in summary:
+                summary.append(material_code)
+        return summary
+
+    @staticmethod
+    def _primary_material_code(requirement_spec: dict[str, Any]) -> str | None:
+        materials = requirement_spec.get("materials")
+        if not isinstance(materials, list) or not materials:
+            return None
+        first = materials[0]
+        if not isinstance(first, dict):
+            return None
+        code = str(first.get("material_code") or "").strip()
+        return code or None
+
+    def _compute_missing_material_specs(
+        self,
+        *,
+        required_material_specs: list[dict[str, Any]],
+        received_materials: list[str],
+    ) -> list[dict[str, Any]]:
+        received_set = {str(material).strip() for material in received_materials if str(material).strip()}
+        missing_specs: list[dict[str, Any]] = []
+        for spec in required_material_specs:
+            operator = str(spec.get("operator") or "all_of").strip().lower()
+            materials = spec.get("materials")
+            if not isinstance(materials, list) or not materials:
+                continue
+            normalized_materials = [item for item in materials if isinstance(item, dict)]
+            required_codes = [
+                str(item.get("material_code") or "").strip() for item in normalized_materials if str(item.get("material_code") or "").strip()
+            ]
+            if not required_codes:
+                continue
+
+            if operator == "one_of":
+                if any(code in received_set for code in required_codes):
+                    continue
+                missing_specs.append(
+                    {
+                        "requirement_key": spec.get("requirement_key"),
+                        "display_name": spec.get("display_name"),
+                        "operator": "one_of",
+                        "materials": normalized_materials,
+                        "missing_material_options": required_codes,
+                        "reason": "none_of_alternatives_present",
+                    }
+                )
+                continue
+
+            # Default all_of semantics.
+            missing_codes = [code for code in required_codes if code not in received_set]
+            if not missing_codes:
+                continue
+            missing_specs.append(
+                {
+                    "requirement_key": spec.get("requirement_key"),
+                    "display_name": spec.get("display_name"),
+                    "operator": "all_of",
+                    "materials": normalized_materials,
+                    "missing_material_options": missing_codes,
+                    "reason": "required_material_missing",
+                }
+            )
+        return missing_specs
+
+    @staticmethod
+    def _extract_existing_vehicle_profile(
+        existing_case: IssuanceCase | None,
+        *,
+        extracted_fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        if existing_case is None:
+            return {}
+        if isinstance(existing_case.vehicle_profile_json, dict) and existing_case.vehicle_profile_json:
+            return dict(existing_case.vehicle_profile_json)
+        value = extracted_fields.get("vehicle_profile")
+        if isinstance(value, dict):
+            return dict(value)
+        return {}
+
+    def _merge_vehicle_profile(self, *, result: OcrResult, vehicle_profile: dict[str, Any]) -> dict[str, Any]:
+        doc_type = str(result.doc_type or "").strip().lower()
+        if doc_type not in {"vehicle_license", "vehicle_certificate"}:
+            return vehicle_profile
+
+        fields = result.fields_json or {}
+        if not isinstance(fields, dict):
+            fields = {}
+        merged = dict(vehicle_profile)
+        merged.setdefault("vehicle_category", self.config.insurance_product_line)
+        merged["vehicle_doc_type"] = doc_type
+        merged["registration_state"] = "registered" if doc_type == "vehicle_license" else "unregistered"
+
+        plate_number = self._first_nonempty(fields, "PlateNo", "plate_number", "号牌号码")
+        if doc_type == "vehicle_certificate":
+            merged["has_plate"] = False
+            merged["plate_number"] = ""
+        elif plate_number:
+            merged["plate_number"] = plate_number
+            merged["has_plate"] = True
+        else:
+            merged.setdefault("has_plate", True)
+            merged.setdefault("plate_number", "")
+
+        vehicle_model = self._first_nonempty(fields, "CarModel", "VehicleType", "vehicle_model", "车辆型号")
+        if vehicle_model:
+            merged["vehicle_model"] = vehicle_model
+
+        vehicle_type_display = self._first_nonempty(
+            fields,
+            "LicenseCategory",
+            "license_category",
+            "VehicleType",
+            "vehicle_type",
+            "车辆类型",
+        )
+        if vehicle_type_display:
+            merged["vehicle_type_display"] = vehicle_type_display
+
+        self._merge_motorcycle_category_fields(merged=merged, fields=fields, vehicle_model=vehicle_model)
+
+        vin = self._first_nonempty(
+            fields,
+            "VinNo",
+            "VIN",
+            "Vin",
+            "VehicleIdentificationCode",
+            "VehicleIdentificationNo",
+            "vin",
+            "车架号",
+        )
+        if vin:
+            merged["vin"] = vin
+
+        engine_number = self._first_nonempty(fields, "EngineNo", "engine_number", "发动机号")
+        if engine_number:
+            merged["engine_number"] = engine_number
+
+        max_design_speed = self._first_nonempty(fields, "SpeedLimit", "max_design_speed", "最高设计车速")
+        if max_design_speed:
+            merged["max_design_speed"] = max_design_speed
+
+        curb_weight = self._first_nonempty(fields, "SaddleMass", "UnladenMass", "curb_weight", "整备质量")
+        if curb_weight:
+            merged["curb_weight"] = curb_weight
+
+        manufacture_date = self._first_nonempty(
+            fields,
+            "ManufactureDate",
+            "manufacture_date",
+            "车辆制造日期",
+            "IssueDate",
+        )
+        if manufacture_date:
+            merged["manufacture_date"] = manufacture_date
+
+        fuel_display = self._first_nonempty(fields, "FuelType", "fuel_type", "燃料种类")
+        if fuel_display:
+            merged["fuel_type_display"] = fuel_display
+            merged["fuel_type"] = self._normalize_fuel_type(fuel_display)
+            merged["fuel_type_source"] = "ocr_explicit"
+            return merged
+
+        inferred_fuel_type = self._infer_fuel_type_from_model(vehicle_model or "")
+        merged["fuel_type"] = inferred_fuel_type
+        merged["fuel_type_source"] = "inferred_vehicle_model" if inferred_fuel_type != "unknown" else "unknown"
+        return merged
+
+    def _merge_motorcycle_category_fields(
+        self,
+        *,
+        merged: dict[str, Any],
+        fields: dict[str, Any],
+        vehicle_model: str | None,
+    ) -> None:
+        if str(merged.get("vehicle_category") or "").strip().lower() != "motorcycle":
+            return
+
+        explicit_category_values = (
+            self._first_nonempty(fields, "LicenseCategory", "license_category", "licenseCategory"),
+            self._first_nonempty(fields, "VehicleTypeCode", "vehicle_type_code", "车辆类型代码"),
+            self._first_nonempty(fields, "VehicleType", "vehicle_type", "车辆类型", "车辆类型描述", "行驶证车辆类型"),
+            self._first_nonempty(fields, "tax_license_category", "vehicle_type_tax"),
+        )
+        for category_value in explicit_category_values:
+            parsed = self._parse_motorcycle_category_value(category_value)
+            if parsed is None:
+                continue
+            vehicle_class, license_category_code, license_category_display = parsed
+            merged["vehicle_class"] = vehicle_class
+            merged["vehicle_class_source"] = "ocr_explicit"
+            if license_category_code:
+                merged["license_category_code"] = license_category_code
+            if license_category_display:
+                merged["license_category_display"] = license_category_display
+            if license_category_code and license_category_display:
+                merged["license_category_label"] = f"{license_category_code}{license_category_display}"
+            return
+
+        parsed_from_model = self._parse_motorcycle_category_value(vehicle_model)
+        if parsed_from_model is None:
+            merged.setdefault("vehicle_class", "unknown")
+            merged.setdefault("vehicle_class_source", "unknown")
+            merged.setdefault("license_category_code", "")
+            merged.setdefault("license_category_display", "")
+            merged.setdefault("license_category_label", "")
+            return
+        vehicle_class, license_category_code, license_category_display = parsed_from_model
+        merged["vehicle_class"] = vehicle_class
+        merged["vehicle_class_source"] = "inferred_vehicle_model"
+        if license_category_code:
+            merged["license_category_code"] = license_category_code
+        if license_category_display:
+            merged["license_category_display"] = license_category_display
+        if license_category_code and license_category_display:
+            merged["license_category_label"] = f"{license_category_code}{license_category_display}"
+
+    @staticmethod
+    def _parse_motorcycle_category_value(raw_value: str | None) -> tuple[str, str | None, str | None] | None:
+        value = (raw_value or "").strip()
+        if not value:
+            return None
+
+        code_match = MOTORCYCLE_LICENSE_CATEGORY_CODE_PATTERN.search(value.upper())
+        if code_match:
+            code = code_match.group(1).upper()
+            vehicle_class = MOTORCYCLE_CATEGORY_CLASS_BY_CODE.get(code)
+            if vehicle_class:
+                return vehicle_class, code, MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE.get(code)
+
+        if any(token in value for token in ("轻便二轮", "二轮轻便", "轻便两轮", "两轮轻便")):
+            return "light_motorcycle", "M22", MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE["M22"]
+        if any(token in value for token in ("普通二轮", "二轮普通", "普通两轮", "两轮普通")):
+            return "ordinary_motorcycle", "M21", MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE["M21"]
+        if any(token in value for token in ("二轮摩托车", "两轮摩托车")):
+            return "ordinary_motorcycle", "M21", MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE["M21"]
+        if "轻便正三轮" in value or "正三轮轻便" in value:
+            return "light_motorcycle", "M12", MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE["M12"]
+        if "普通正三轮" in value or "正三轮普通" in value:
+            return "ordinary_motorcycle", "M11", MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE["M11"]
+        if "侧三轮" in value:
+            return "ordinary_motorcycle", "M15", MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE["M15"]
+
+        if "轻便" in value and "摩托" in value:
+            return "light_motorcycle", "M22", MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE["M22"]
+        if "普通" in value and "摩托" in value:
+            return "ordinary_motorcycle", "M21", MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE["M21"]
+        if any(token in value for token in ("三轮摩托车", "摩托车")):
+            return "ordinary_motorcycle", None, None
+        return None
+
+    @staticmethod
+    def _first_nonempty(fields: dict[str, Any], *keys: str) -> str | None:
+        for key in keys:
+            value = fields.get(key)
+            if isinstance(value, str):
+                normalized = value.strip()
+                if normalized:
+                    return normalized
+            elif value is not None:
+                normalized = str(value).strip()
+                if normalized:
+                    return normalized
+        return None
+
+    @staticmethod
+    def _normalize_fuel_type(raw_value: str) -> str:
+        value = (raw_value or "").strip().lower()
+        if not value:
+            return "unknown"
+        if "电" in value or "electric" in value:
+            return "electric"
+        if "柴油" in value or "diesel" in value:
+            return "diesel"
+        if "混动" in value or "hybrid" in value:
+            return "hybrid"
+        if "汽油" in value or "petrol" in value or "gasoline" in value or "燃油" in value:
+            return "gasoline"
+        return "other"
+
+    def _infer_fuel_type_from_model(self, vehicle_model: str) -> str:
+        value = (vehicle_model or "").strip().lower()
+        if not value:
+            return "unknown"
+        if "电" in value or "ev" in value:
+            return "electric"
+        if "柴油" in value or "diesel" in value or "柴" in value:
+            return "diesel"
+        if "汽油" in value or "gasoline" in value or "petrol" in value or "油" in value:
+            return "gasoline"
+        return "unknown"

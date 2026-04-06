@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from issuance_bot.domain.enums import OcrStatus
 from issuance_bot.infra.db.models import MediaAsset
 from issuance_bot.infra.db.repositories import OcrRepository
+from issuance_bot.services.ocr_cascade import OcrCascade
 
 
 class OcrProviderProtocol(Protocol):
@@ -33,11 +34,17 @@ class OcrIngestService:
     db_session: Any
     provider: OcrProviderProtocol
     raw_result_dir: Path
+    vehicle_certificate_provider: OcrProviderProtocol | None = None
     repository: OcrRepository = field(init=False)
 
     def __post_init__(self) -> None:
         self.repository = OcrRepository(self.db_session)
         self.raw_result_dir.mkdir(parents=True, exist_ok=True)
+        if self.vehicle_certificate_provider is not None and not isinstance(self.provider, OcrCascade):
+            self.provider = OcrCascade(
+                primary_provider=self.provider,
+                vehicle_certificate_provider=self.vehicle_certificate_provider,
+            )
 
     def process_media_asset(self, media_asset: MediaAsset) -> OcrIngestSummary:
         existing_result = self.repository.find_ocr_result_by_media_id(media_asset.id)

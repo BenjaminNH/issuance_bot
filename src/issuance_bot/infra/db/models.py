@@ -119,8 +119,11 @@ class IssuanceCase(SQLModel, table=True):
     accident_insurance_amount_source: str = "default"
     required_fields_ready: bool = False
     required_materials_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    required_material_specs_json: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON))
     received_materials_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     missing_materials_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    missing_material_specs_json: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON))
+    vehicle_profile_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     extracted_fields_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     field_sources_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     payment_status: str = "unknown"

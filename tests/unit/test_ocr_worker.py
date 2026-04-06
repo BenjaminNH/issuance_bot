@@ -4,10 +4,11 @@ from pathlib import Path
 
 from sqlmodel import Session
 
+from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider, worker_summary
 from issuance_bot.infra.db.models import MediaAsset, WorkerHeartbeat
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
-from issuance_bot.app.workers.ocr_worker import OcrWorker, worker_summary
+from issuance_bot.services.ocr_cascade import OcrCascade
 
 
 class _FakeProvider:
@@ -140,3 +141,32 @@ def test_ocr_worker_summary_flags_unsupported_provider() -> None:
 
     assert summary["status"] == "not_configured"
     assert "ocr_provider_supported" in summary["capabilities"]["requires"]
+
+
+def test_build_ocr_provider_returns_cascade_when_baidu_credentials_are_configured() -> None:
+    settings = AppSettings(
+        ocr_provider="tencent_ocr",
+        tencent_secret_id="tencent-id",
+        tencent_secret_key="tencent-secret",
+        baidu_api_key="baidu-api-key",
+        baidu_secret_key="baidu-secret-key",
+    )
+
+    provider = build_ocr_provider(settings)
+
+    assert isinstance(provider, OcrCascade)
+
+
+def test_worker_summary_reports_baidu_vehicle_certificate_capability() -> None:
+    settings = AppSettings(
+        ocr_provider="tencent_ocr",
+        tencent_secret_id="tencent-id",
+        tencent_secret_key="tencent-secret",
+        baidu_api_key="baidu-api-key",
+        baidu_secret_key="baidu-secret-key",
+    )
+
+    summary = worker_summary(settings)
+
+    assert summary["status"] == "configured"
+    assert summary["capabilities"]["baidu_vehicle_certificate_enabled"] is True

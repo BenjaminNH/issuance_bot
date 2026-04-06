@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
-from issuance_bot.services.case_requirements import CaseRequirementsConfig, DEFAULT_REQUIRED_MATERIALS
+from issuance_bot.services.case_requirements import (
+    CaseRequirementsConfig,
+    DEFAULT_REQUIRED_MATERIAL_SPECS,
+    DEFAULT_REQUIRED_MATERIALS,
+)
 
 
 DEFAULT_ISSUANCE_KEYWORDS = (
@@ -17,9 +22,12 @@ DEFAULT_ISSUANCE_KEYWORDS = (
     "身份证",
     "行驶证",
     "驾驶证",
+    "合格证",
+    "新车",
+    "未上牌",
 )
 DEFAULT_SUPPLEMENTARY_KEYWORDS = ("补", "补充", "再发", "追加")
-DEFAULT_DOCUMENT_SIGNALS = frozenset({"id_card", "vehicle_license", "driver_license"})
+DEFAULT_DOCUMENT_SIGNALS = frozenset({"id_card", "vehicle_license", "driver_license", "vehicle_certificate"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +36,7 @@ class ProductLineRuleSet:
     default_carrier_code: str | None = None
     default_accident_insurance_amount: int = 200
     required_materials: tuple[str, ...] = DEFAULT_REQUIRED_MATERIALS
+    required_material_specs: tuple[dict[str, Any], ...] = DEFAULT_REQUIRED_MATERIAL_SPECS
     issuance_keywords: tuple[str, ...] = DEFAULT_ISSUANCE_KEYWORDS
     supplementary_keywords: tuple[str, ...] = DEFAULT_SUPPLEMENTARY_KEYWORDS
     document_signals: frozenset[str] = DEFAULT_DOCUMENT_SIGNALS
@@ -37,6 +46,7 @@ class ProductLineRuleSet:
             insurance_product_line=self.insurance_product_line,
             default_accident_insurance_amount=self.default_accident_insurance_amount,
             required_materials=self.required_materials,
+            required_material_specs=self.required_material_specs,
         )
 
 

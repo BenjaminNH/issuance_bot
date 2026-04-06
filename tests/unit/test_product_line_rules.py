@@ -14,6 +14,9 @@ def test_build_product_line_ruleset_for_motorcycle_uses_expected_defaults() -> N
     assert ruleset.required_materials == ("id_card", "vehicle_license")
     assert "出单" in ruleset.issuance_keywords
     assert "driver_license" in ruleset.document_signals
+    assert "vehicle_certificate" in ruleset.document_signals
+    assert "合格证" in ruleset.issuance_keywords
+    assert ruleset.required_material_specs[1]["operator"] == "one_of"
 
 
 def test_build_product_line_ruleset_preserves_unknown_product_line_code() -> None:

@@ -102,8 +102,11 @@ class IntentRepository:
         accident_insurance_amount_source: str = "default",
         required_fields_ready: bool = False,
         required_materials_json: list[str] | None = None,
+        required_material_specs_json: list[dict[str, Any]] | None = None,
         received_materials_json: list[str] | None = None,
         missing_materials_json: list[str] | None = None,
+        missing_material_specs_json: list[dict[str, Any]] | None = None,
+        vehicle_profile_json: dict[str, Any] | None = None,
         extracted_fields_json: dict[str, Any] | None = None,
         field_sources_json: dict[str, Any] | None = None,
     ) -> IssuanceCase:
@@ -120,8 +123,11 @@ class IntentRepository:
             accident_insurance_amount_source=accident_insurance_amount_source,
             required_fields_ready=required_fields_ready,
             required_materials_json=list(required_materials_json or []),
+            required_material_specs_json=list(required_material_specs_json or []),
             received_materials_json=list(received_materials_json or []),
             missing_materials_json=list(missing_materials_json or []),
+            missing_material_specs_json=list(missing_material_specs_json or []),
+            vehicle_profile_json=dict(vehicle_profile_json or {}),
             extracted_fields_json=dict(extracted_fields_json or {}),
             field_sources_json=dict(field_sources_json or {}),
             updated_at=now,
@@ -142,8 +148,11 @@ class IntentRepository:
         accident_insurance_amount_source: str | None = None,
         required_fields_ready: bool | None = None,
         required_materials_json: list[str] | None = None,
+        required_material_specs_json: list[dict[str, Any]] | None = None,
         received_materials_json: list[str] | None = None,
         missing_materials_json: list[str] | None = None,
+        missing_material_specs_json: list[dict[str, Any]] | None = None,
+        vehicle_profile_json: dict[str, Any] | None = None,
         extracted_fields_json: dict[str, Any] | None = None,
         field_sources_json: dict[str, Any] | None = None,
     ) -> None:
@@ -166,10 +175,16 @@ class IntentRepository:
             issuance_case.required_fields_ready = required_fields_ready
         if required_materials_json is not None:
             issuance_case.required_materials_json = list(required_materials_json)
+        if required_material_specs_json is not None:
+            issuance_case.required_material_specs_json = list(required_material_specs_json)
         if received_materials_json is not None:
             issuance_case.received_materials_json = list(received_materials_json)
         if missing_materials_json is not None:
             issuance_case.missing_materials_json = list(missing_materials_json)
+        if missing_material_specs_json is not None:
+            issuance_case.missing_material_specs_json = list(missing_material_specs_json)
+        if vehicle_profile_json is not None:
+            issuance_case.vehicle_profile_json = dict(vehicle_profile_json)
         if extracted_fields_json is not None:
             issuance_case.extracted_fields_json = dict(extracted_fields_json)
         if field_sources_json is not None:
@@ -271,8 +286,11 @@ class IntentRepository:
         accident_insurance_amount_source: str = "default",
         required_fields_ready: bool = False,
         required_materials_json: list[str] | None = None,
+        required_material_specs_json: list[dict[str, Any]] | None = None,
         received_materials_json: list[str] | None = None,
         missing_materials_json: list[str] | None = None,
+        missing_material_specs_json: list[dict[str, Any]] | None = None,
+        vehicle_profile_json: dict[str, Any] | None = None,
         extracted_fields_json: dict[str, Any] | None = None,
         field_sources_json: dict[str, Any] | None = None,
     ) -> IssuanceCase:
@@ -288,8 +306,11 @@ class IntentRepository:
             accident_insurance_amount_source=accident_insurance_amount_source,
             required_fields_ready=required_fields_ready,
             required_materials_json=required_materials_json,
+            required_material_specs_json=required_material_specs_json,
             received_materials_json=received_materials_json,
             missing_materials_json=missing_materials_json,
+            missing_material_specs_json=missing_material_specs_json,
+            vehicle_profile_json=vehicle_profile_json,
             extracted_fields_json=extracted_fields_json,
             field_sources_json=field_sources_json,
         )

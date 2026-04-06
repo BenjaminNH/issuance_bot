@@ -241,8 +241,11 @@ class IntentRuleEngine:
                 accident_insurance_amount_source=case_requirements.accident_insurance_amount_source,
                 required_fields_ready=case_requirements.required_fields_ready,
                 required_materials_json=case_requirements.required_materials,
+                required_material_specs_json=case_requirements.required_material_specs,
                 received_materials_json=case_requirements.received_materials,
                 missing_materials_json=case_requirements.missing_materials,
+                missing_material_specs_json=case_requirements.missing_material_specs,
+                vehicle_profile_json=case_requirements.vehicle_profile,
                 extracted_fields_json=case_requirements.extracted_fields,
                 field_sources_json=case_requirements.field_sources,
             )
@@ -267,8 +270,11 @@ class IntentRuleEngine:
                 accident_insurance_amount_source=case_requirements.accident_insurance_amount_source,
                 required_fields_ready=case_requirements.required_fields_ready,
                 required_materials_json=case_requirements.required_materials,
+                required_material_specs_json=case_requirements.required_material_specs,
                 received_materials_json=case_requirements.received_materials,
                 missing_materials_json=case_requirements.missing_materials,
+                missing_material_specs_json=case_requirements.missing_material_specs,
+                vehicle_profile_json=case_requirements.vehicle_profile,
                 extracted_fields_json=case_requirements.extracted_fields,
                 field_sources_json=case_requirements.field_sources,
             )
@@ -320,6 +326,14 @@ class IntentRuleEngine:
         missing_materials = set(open_case.missing_materials_json or [])
         received_materials = set(case_requirements.received_materials or [])
         fills_known_missing_materials = bool(missing_materials & received_materials)
+        if not fills_known_missing_materials and open_case.missing_material_specs_json:
+            for spec in open_case.missing_material_specs_json:
+                options = spec.get("missing_material_options") if isinstance(spec, dict) else None
+                if not isinstance(options, list):
+                    continue
+                if any(str(option).strip() in received_materials for option in options):
+                    fills_known_missing_materials = True
+                    break
         has_material_activity = window.has_material_signal or window.has_document_signal
 
         if has_new_case_signal:

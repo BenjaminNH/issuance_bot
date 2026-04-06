@@ -38,6 +38,8 @@ class AppSettings(BaseSettings):
     tencent_secret_key: str | None = None
     tencent_ocr_region: str = "ap-guangzhou"
     tencent_ocr_endpoint: str = "ocr.tencentcloudapi.com"
+    baidu_api_key: str | None = None
+    baidu_secret_key: str | None = None
     vision_fallback_provider: str = "disabled"
     vision_fallback_model: str | None = None
     llm_provider: str = "disabled"
@@ -177,6 +179,8 @@ class AppSettings(BaseSettings):
             "tencent_secret_id_configured": bool(self.tencent_secret_id),
             "tencent_ocr_region": self.tencent_ocr_region,
             "tencent_ocr_endpoint": self.tencent_ocr_endpoint,
+            "baidu_api_key_configured": bool(self.baidu_api_key),
+            "baidu_secret_key_configured": bool(self.baidu_secret_key),
             "vision_fallback_provider": self.vision_fallback_provider,
             "llm_provider": self.llm_provider,
             "llm_model": self.llm_model,

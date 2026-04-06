@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 from sqlmodel import Session
 
+from issuance_bot.adapters.ocr.baidu import BaiduVehicleCertificateOcrAdapter
 from issuance_bot.app.workers.heartbeat import (
     WorkerHeartbeatRecorder,
     default_worker_host_name,
@@ -15,6 +16,7 @@ from issuance_bot.app.workers.heartbeat import (
 from issuance_bot.adapters.ocr.tencent_cloud import TencentCloudOcrAdapter
 from issuance_bot.infra.db.repositories import OcrRepository
 from issuance_bot.infra.settings import AppSettings, load_settings
+from issuance_bot.services.ocr_cascade import OcrCascade
 from issuance_bot.services.ocr_ingest import OcrIngestService, OcrProviderProtocol
 
 
@@ -55,6 +57,7 @@ def worker_summary(settings: AppSettings | None = None) -> dict[str, object]:
             "tencent_secret_id_configured": bool(app_settings.tencent_secret_id),
             "tencent_ocr_region": app_settings.tencent_ocr_region,
             "tencent_ocr_endpoint": app_settings.tencent_ocr_endpoint,
+            "baidu_vehicle_certificate_enabled": bool(app_settings.baidu_api_key and app_settings.baidu_secret_key),
             "requires": requires,
         },
     }
@@ -70,12 +73,22 @@ def build_ocr_provider(
         raise RuntimeError(f"OCR provider is not configured: {', '.join(requirements)}")
     if settings.ocr_provider != "tencent_ocr":
         raise RuntimeError(f"Unsupported OCR provider: {settings.ocr_provider}")
-    return TencentCloudOcrAdapter(
+    primary_provider = TencentCloudOcrAdapter(
         secret_id=str(settings.tencent_secret_id),
         secret_key=str(settings.tencent_secret_key),
         region=settings.tencent_ocr_region,
         endpoint=settings.tencent_ocr_endpoint,
         http_client=http_client,
+    )
+    if not settings.baidu_api_key or not settings.baidu_secret_key:
+        return primary_provider
+    return OcrCascade(
+        primary_provider=primary_provider,
+        vehicle_certificate_provider=BaiduVehicleCertificateOcrAdapter(
+            api_key=str(settings.baidu_api_key),
+            secret_key=str(settings.baidu_secret_key),
+            http_client=http_client,
+        ),
     )
 
 

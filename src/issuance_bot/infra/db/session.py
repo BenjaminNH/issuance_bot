@@ -37,6 +37,11 @@ def _upgrade_sqlite_schema(engine: Engine) -> None:
             ("fallback_preview_json", "ALTER TABLE intentrun ADD COLUMN fallback_preview_json JSON"),
             ("updated_at", "ALTER TABLE intentrun ADD COLUMN updated_at DATETIME"),
         ],
+        "issuancecase": [
+            ("required_material_specs_json", "ALTER TABLE issuancecase ADD COLUMN required_material_specs_json JSON"),
+            ("missing_material_specs_json", "ALTER TABLE issuancecase ADD COLUMN missing_material_specs_json JSON"),
+            ("vehicle_profile_json", "ALTER TABLE issuancecase ADD COLUMN vehicle_profile_json JSON"),
+        ],
     }
 
     inspector = inspect(engine)

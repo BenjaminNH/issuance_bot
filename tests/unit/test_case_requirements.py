@@ -39,6 +39,11 @@ def test_case_requirements_default_accident_amount_and_missing_vehicle_license()
     assert summary.required_fields_ready is False
     assert summary.received_materials == ["id_card"]
     assert summary.missing_materials == ["vehicle_license"]
+    assert summary.required_material_specs[1]["operator"] == "one_of"
+    assert summary.missing_material_specs[0]["missing_material_options"] == [
+        "vehicle_license",
+        "vehicle_certificate",
+    ]
 
 
 def test_case_requirements_marks_ready_and_uses_explicit_chat_amount() -> None:
@@ -56,6 +61,7 @@ def test_case_requirements_marks_ready_and_uses_explicit_chat_amount() -> None:
     assert summary.accident_insurance_amount_source == "chat_explicit"
     assert summary.required_fields_ready is True
     assert summary.missing_materials == []
+    assert summary.vehicle_profile["registration_state"] == "registered"
 
 
 def test_case_requirements_marks_explicit_200_as_chat_source() -> None:
@@ -153,6 +159,8 @@ def test_case_requirements_merges_existing_case_materials_and_amount() -> None:
     assert summary.missing_materials == []
     assert summary.extracted_fields["id_card"]["Name"] == "刘湘林"
     assert summary.extracted_fields["vehicle_license"]["PlateNo"] == "粤B12345"
+    assert summary.vehicle_profile["vehicle_doc_type"] == "vehicle_license"
+    assert summary.vehicle_profile["registration_state"] == "registered"
 
 
 def test_case_requirements_requires_mobile_for_site_ready() -> None:
@@ -179,3 +187,139 @@ def test_case_requirements_requires_mobile_for_site_ready() -> None:
     assert summary_with_mobile.material_requirements_ready is True
     assert summary_with_mobile.required_fields_ready is True
     assert summary_with_mobile.contact_mobile == "13900001111"
+
+
+def test_case_requirements_vehicle_certificate_satisfies_vehicle_identity_requirement() -> None:
+    builder = CaseRequirementsBuilder()
+
+    summary = builder.build(
+        events=[_event("evt-1", "手机号 13812345678")],
+        ocr_results=[
+            OcrResult(id="ocr-1", media_id="media-1", provider="tencent_ocr", doc_type="id_card", fields_json={}),
+            OcrResult(
+                id="ocr-2",
+                media_id="media-2",
+                provider="baidu_ocr",
+                doc_type="vehicle_certificate",
+                fields_json={
+                    "CarModel": "JH10000DT-2",
+                    "VinNo": "LTUT46WD8T1002029",
+                    "EngineNo": "MTDX126ATA0108",
+                    "FuelType": "电",
+                    "ManufactureDate": "2026-03-11",
+                },
+            ),
+        ],
+    )
+
+    assert summary.material_requirements_ready is True
+    assert summary.required_fields_ready is True
+    assert summary.missing_materials == []
+    assert summary.vehicle_profile["vehicle_doc_type"] == "vehicle_certificate"
+    assert summary.vehicle_profile["registration_state"] == "unregistered"
+    assert summary.vehicle_profile["fuel_type"] == "electric"
+    assert summary.vehicle_profile["vin"] == "LTUT46WD8T1002029"
+
+
+def test_case_requirements_extracts_light_motorcycle_from_vehicle_model() -> None:
+    builder = CaseRequirementsBuilder()
+
+    summary = builder.build(
+        events=[_event("evt-1", "手机号 13812345678")],
+        ocr_results=[
+            OcrResult(id="ocr-1", media_id="media-1", provider="tencent_ocr", doc_type="id_card", fields_json={}),
+            OcrResult(
+                id="ocr-2",
+                media_id="media-2",
+                provider="tencent_ocr",
+                doc_type="vehicle_license",
+                fields_json={
+                    "VehicleType": "爱玛AM800DQT-14G电动两轮轻便摩托车",
+                    "PlateNo": "湘L34368",
+                },
+            ),
+        ],
+    )
+
+    assert summary.vehicle_profile["vehicle_class"] == "light_motorcycle"
+    assert summary.vehicle_profile["license_category_code"] == "M22"
+    assert summary.vehicle_profile["license_category_label"] == "M22轻便二轮摩托车"
+    assert summary.vehicle_profile["vehicle_class_source"] == "ocr_explicit"
+
+
+def test_case_requirements_prefers_explicit_license_category_for_motorcycle_class() -> None:
+    builder = CaseRequirementsBuilder()
+
+    summary = builder.build(
+        events=[_event("evt-1", "手机号 13812345678")],
+        ocr_results=[
+            OcrResult(id="ocr-1", media_id="media-1", provider="tencent_ocr", doc_type="id_card", fields_json={}),
+            OcrResult(
+                id="ocr-2",
+                media_id="media-2",
+                provider="tencent_ocr",
+                doc_type="vehicle_license",
+                fields_json={
+                    "LicenseCategory": "M21普通二轮摩托车",
+                    "VehicleType": "某某电动两轮轻便摩托车",
+                },
+            ),
+        ],
+    )
+
+    assert summary.vehicle_profile["vehicle_class"] == "ordinary_motorcycle"
+    assert summary.vehicle_profile["license_category_code"] == "M21"
+    assert summary.vehicle_profile["license_category_label"] == "M21普通二轮摩托车"
+    assert summary.vehicle_profile["vehicle_class_source"] == "ocr_explicit"
+
+
+def test_case_requirements_motorcycle_class_prefers_explicit_vehicle_type_fields() -> None:
+    builder = CaseRequirementsBuilder()
+
+    summary = builder.build(
+        events=[_event("evt-1", "手机号 13812345678")],
+        ocr_results=[
+            OcrResult(id="ocr-1", media_id="media-1", provider="tencent_ocr", doc_type="id_card", fields_json={}),
+            OcrResult(
+                id="ocr-2",
+                media_id="media-2",
+                provider="tencent_ocr",
+                doc_type="vehicle_license",
+                fields_json={
+                    "VehicleType": "M21普通二轮摩托车",
+                    "CarModel": "爱玛AM800DQT-14G电动两轮轻便摩托车",
+                },
+            ),
+        ],
+    )
+
+    assert summary.vehicle_profile["vehicle_class"] == "ordinary_motorcycle"
+    assert summary.vehicle_profile["license_category_code"] == "M21"
+    assert summary.vehicle_profile["license_category_display"] == "普通二轮摩托车"
+    assert summary.vehicle_profile["vehicle_class_source"] == "ocr_explicit"
+
+
+def test_case_requirements_motorcycle_class_infers_from_vehicle_model_when_explicit_missing() -> None:
+    builder = CaseRequirementsBuilder()
+
+    summary = builder.build(
+        events=[_event("evt-1", "手机号 13812345678")],
+        ocr_results=[
+            OcrResult(id="ocr-1", media_id="media-1", provider="tencent_ocr", doc_type="id_card", fields_json={}),
+            OcrResult(
+                id="ocr-2",
+                media_id="media-2",
+                provider="baidu_ocr",
+                doc_type="vehicle_certificate",
+                fields_json={
+                    "CarModel": "爱玛AM800DQT-14G电动两轮轻便摩托车",
+                    "VinNo": "LTUT46WD8T1002029",
+                },
+            ),
+        ],
+    )
+
+    assert summary.vehicle_profile["vehicle_class"] == "light_motorcycle"
+    assert summary.vehicle_profile["license_category_code"] == "M22"
+    assert summary.vehicle_profile["license_category_display"] == "轻便二轮摩托车"
+    assert summary.vehicle_profile["vehicle_class_source"] == "inferred_vehicle_model"
