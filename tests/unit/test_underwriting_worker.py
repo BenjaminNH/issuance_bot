@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from issuance_bot.app.workers.underwriting_worker import UnderwritingWorker
+from issuance_bot.app.workers.underwriting_worker import MAIL_POLL_STATE_KEY, UnderwritingWorker
 from issuance_bot.domain.enums import CaseStatus
-from issuance_bot.infra.db.models import IssuanceCase, WorkerHeartbeat
+from issuance_bot.infra.db.models import IssuanceCase, OutboundMessage, WorkerHeartbeat
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 
@@ -202,19 +202,7 @@ def test_underwriting_worker_delivers_payment_qr_when_artifact_exists(tmp_path: 
         )
         session.commit()
 
-        sent: dict[str, object] = {}
-
-        class _FakeWeChat:
-            def send_text(self, text: str, *, session_name: str | None = None) -> dict[str, object]:
-                sent["text"] = text
-                sent["session_name"] = session_name
-                return {"success": True}
-
-            def send_file(self, file_path: str, *, session_name: str | None = None) -> dict[str, object]:
-                sent["file_path"] = file_path
-                sent["file_session_name"] = session_name
-                return {"success": True}
-
+        (tmp_path / "payment-qr-share.png").write_bytes(b"fake-image")
         artifact = type(
             "PaymentArtifactStub",
             (),
@@ -227,18 +215,29 @@ def test_underwriting_worker_delivers_payment_qr_when_artifact_exists(tmp_path: 
         worker = UnderwritingWorker(
             db_session=session,
             carrier_adapters={"bpic_motor": _ConfiguredAdapter(submission_status="awaiting_payment", payment_artifact=artifact)},
-            channel_adapters={"wechat_desktop": _FakeWeChat()},
             enable_live_submission=True,
         )
         summary = worker.run_once(limit_cases=5)
 
         refreshed_case = session.get(IssuanceCase, "case-1")
+        queued_messages = list(session.exec(select(OutboundMessage).order_by(OutboundMessage.created_at)))
 
     assert summary["results"][0]["status"] == "awaiting_payment"
     assert summary["results"][0]["payment_artifact"]["location"] == str(tmp_path / "payment-qr-share.png")
-    assert summary["results"][0]["payment_delivery"]["delivered"] is True
-    assert sent["session_name"] == "testbot"
-    assert sent["file_session_name"] == "testbot"
+    assert summary["results"][0]["payment_delivery"]["queued"] is True
+    assert len(queued_messages) == 2
+    assert queued_messages[0].message_type.value == "text"
+    assert queued_messages[0].send_status == "pending"
+    assert queued_messages[0].session_id == "wechat_desktop:testbot"
+    assert queued_messages[1].message_type.value == "image"
+    assert queued_messages[1].file_path == str((tmp_path / "payment-qr-share.png").resolve())
+    assert queued_messages[1].media_hash
+    assert queued_messages[1].mime_type == "image/png"
     assert refreshed_case is not None
-    assert refreshed_case.status == CaseStatus.PAYMENT_QR_SENT
-    assert refreshed_case.payment_status == "qr_sent"
+    assert refreshed_case.status == CaseStatus.AWAITING_PAYMENT
+    assert refreshed_case.payment_status == "pending"
+    assert refreshed_case.payment_qr_sent_at is None
+    assert refreshed_case.next_mail_poll_at is None
+    assert refreshed_case.mail_poll_strategy_json == {}
+    assert refreshed_case.delivery_status == "payment_qr_queued"
+    assert MAIL_POLL_STATE_KEY not in refreshed_case.extracted_fields_json

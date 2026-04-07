@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import inspect, text
 
 from issuance_bot.domain.enums import CaseStatus, MessageType
-from issuance_bot.infra.db.models import InboundEvent, IssuanceCase
+from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OutboundMessage
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 
@@ -38,6 +38,22 @@ def test_case_defaults_match_design() -> None:
     assert case.missing_material_specs_json == []
     assert case.vehicle_profile_json == {}
     assert case.payment_status == "unknown"
+    assert case.payment_qr_sent_at is None
+    assert case.next_mail_poll_at is None
+    assert case.mail_poll_strategy_json == {}
+
+
+def test_outbound_message_defaults_are_stable() -> None:
+    message = OutboundMessage(
+        id="outbound_1",
+        session_id="wechat_desktop:testbot",
+        message_type=MessageType.TEXT,
+    )
+
+    assert message.channel == "wechat_desktop"
+    assert message.send_status == "pending"
+    assert message.send_attempts == 0
+    assert message.observed_in_chat_at is None
 
 
 def test_init_db_upgrades_legacy_intentrun_schema(tmp_path: Path) -> None:
@@ -116,3 +132,46 @@ def test_init_db_upgrades_legacy_issuancecase_schema(tmp_path: Path) -> None:
     assert "required_material_specs_json" in columns
     assert "missing_material_specs_json" in columns
     assert "vehicle_profile_json" in columns
+    assert "payment_qr_sent_at" in columns
+    assert "next_mail_poll_at" in columns
+    assert "mail_poll_strategy_json" in columns
+
+
+def test_init_db_upgrades_legacy_outboundmessage_schema(tmp_path: Path) -> None:
+    settings = AppSettings(app_data_dir=tmp_path / "var")
+    settings.ensure_runtime_directories()
+    engine = create_engine_for_settings(settings)
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE outboundmessage (
+                    id VARCHAR(128) PRIMARY KEY,
+                    session_id VARCHAR,
+                    message_type VARCHAR
+                )
+                """
+            )
+        )
+
+    init_db(engine)
+
+    columns = {column["name"] for column in inspect(engine).get_columns("outboundmessage")}
+    assert "case_id" in columns
+    assert "channel" in columns
+    assert "text_preview" in columns
+    assert "normalized_text" in columns
+    assert "file_path" in columns
+    assert "media_hash" in columns
+    assert "mime_type" in columns
+    assert "dedupe_key" in columns
+    assert "send_status" in columns
+    assert "send_attempts" in columns
+    assert "last_error_summary" in columns
+    assert "enqueued_at" in columns
+    assert "sent_at" in columns
+    assert "observed_in_chat_at" in columns
+    assert "raw_payload_json" in columns
+    assert "created_at" in columns
+    assert "updated_at" in columns

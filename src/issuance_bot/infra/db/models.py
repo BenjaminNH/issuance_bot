@@ -34,6 +34,29 @@ class InboundEvent(SQLModel, table=True):
     raw_payload: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
 
 
+class OutboundMessage(SQLModel, table=True):
+    id: str = Field(primary_key=True, max_length=128)
+    session_id: str = Field(index=True, foreign_key="chatsession.id")
+    case_id: str | None = Field(default=None, index=True, foreign_key="issuancecase.id")
+    channel: str = Field(default="wechat_desktop", index=True)
+    message_type: MessageType = Field(default=MessageType.UNKNOWN, index=True)
+    text_preview: str | None = Field(default=None, sa_column=Column(Text))
+    normalized_text: str | None = Field(default=None, sa_column=Column(Text))
+    file_path: str | None = None
+    media_hash: str | None = Field(default=None, index=True)
+    mime_type: str | None = None
+    dedupe_key: str | None = Field(default=None, index=True)
+    send_status: str = Field(default="pending", index=True)
+    send_attempts: int = 0
+    last_error_summary: str | None = Field(default=None, sa_column=Column(Text))
+    enqueued_at: datetime = Field(default_factory=utc_now, index=True)
+    sent_at: datetime | None = Field(default=None, index=True)
+    observed_in_chat_at: datetime | None = Field(default=None, index=True)
+    raw_payload_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
 class MediaAsset(SQLModel, table=True):
     id: str = Field(primary_key=True, max_length=128)
     event_id: str = Field(index=True, foreign_key="inboundevent.id")
@@ -128,6 +151,9 @@ class IssuanceCase(SQLModel, table=True):
     field_sources_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     payment_status: str = "unknown"
     delivery_status: str = "pending"
+    payment_qr_sent_at: datetime | None = Field(default=None, index=True)
+    next_mail_poll_at: datetime | None = Field(default=None, index=True)
+    mail_poll_strategy_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 

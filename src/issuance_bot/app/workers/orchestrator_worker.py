@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -15,17 +16,109 @@ from issuance_bot.app.workers.heartbeat import (
 from issuance_bot.app.workers.intent_worker import IntentWorker, build_llm_evaluator, llm_requirements
 from issuance_bot.app.workers.mail_ingest_worker import MailIngestWorker
 from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider, ocr_requirements
-from issuance_bot.app.workers.underwriting_worker import UnderwritingWorker, build_carrier_adapters
+from issuance_bot.app.workers.underwriting_worker import (
+    MAIL_POLL_STATE_KEY,
+    UnderwritingWorker,
+    build_carrier_adapters,
+)
+from issuance_bot.app.workers.wechat_outbound_worker import WeChatOutboundWorker
 from issuance_bot.domain.enums import CaseStatus, OcrStatus, ProcessingStatus
-from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, MediaAsset
+from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, MediaAsset, OutboundMessage
 from issuance_bot.infra.settings import AppSettings, load_settings
 
 
-MAIL_ACTIVE_CASE_STATUSES = {
+MAIL_ALWAYS_ACTIVE_CASE_STATUSES = {
     CaseStatus.AWAITING_POLICY_EMAIL,
     CaseStatus.POLICY_UNPACKING,
     CaseStatus.DELIVERING_POLICY,
 }
+MAIL_POLL_INTERVAL_1_SECONDS = 60
+MAIL_POLL_INTERVAL_2_SECONDS = 45
+MAIL_POLL_INTERVAL_3_SECONDS = 30
+MAIL_POLL_STAGE_1_CUTOFF_SECONDS = 10 * 60
+MAIL_POLL_STAGE_2_CUTOFF_SECONDS = 20 * 60
+
+
+def _parse_iso_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _coerce_utc_datetime(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _progressive_mail_interval_seconds(*, elapsed_since_payment_qr_seconds: float) -> int:
+    if elapsed_since_payment_qr_seconds < MAIL_POLL_STAGE_1_CUTOFF_SECONDS:
+        return MAIL_POLL_INTERVAL_1_SECONDS
+    if elapsed_since_payment_qr_seconds < MAIL_POLL_STAGE_2_CUTOFF_SECONDS:
+        return MAIL_POLL_INTERVAL_2_SECONDS
+    return MAIL_POLL_INTERVAL_3_SECONDS
+
+
+def _case_mail_poll_state(case: IssuanceCase) -> dict[str, Any]:
+    if isinstance(case.mail_poll_strategy_json, dict) and case.mail_poll_strategy_json:
+        return dict(case.mail_poll_strategy_json)
+    extracted_fields = dict(case.extracted_fields_json or {})
+    raw_state = extracted_fields.get(MAIL_POLL_STATE_KEY)
+    return dict(raw_state) if isinstance(raw_state, dict) else {}
+
+
+def _case_is_due_for_mail_poll(case: IssuanceCase, *, now: datetime) -> bool:
+    if case.status in MAIL_ALWAYS_ACTIVE_CASE_STATUSES:
+        return True
+    if case.status != CaseStatus.PAYMENT_QR_SENT:
+        return False
+    next_mail_poll_at = _coerce_utc_datetime(case.next_mail_poll_at)
+    if next_mail_poll_at is not None:
+        return next_mail_poll_at <= now
+    state = _case_mail_poll_state(case)
+    next_mail_poll_at = _parse_iso_datetime(str(state.get("next_mail_poll_at") or ""))
+    if next_mail_poll_at is None:
+        return True
+    return next_mail_poll_at <= now
+
+
+def _advance_case_mail_poll_state(case: IssuanceCase, *, now: datetime) -> None:
+    state = _case_mail_poll_state(case)
+    payment_qr_sent_at = _coerce_utc_datetime(case.payment_qr_sent_at) or _parse_iso_datetime(
+        str(state.get("payment_qr_sent_at") or "")
+    )
+    if payment_qr_sent_at is None:
+        payment_qr_sent_at = now
+    elapsed_seconds = max((now - payment_qr_sent_at).total_seconds(), 0.0)
+    next_interval = _progressive_mail_interval_seconds(elapsed_since_payment_qr_seconds=elapsed_seconds)
+    next_mail_poll_at = now + timedelta(seconds=next_interval)
+    phase = (
+        "progressive_60s"
+        if next_interval == MAIL_POLL_INTERVAL_1_SECONDS
+        else ("progressive_45s" if next_interval == MAIL_POLL_INTERVAL_2_SECONDS else "progressive_30s")
+    )
+    next_state = {
+        "mode": "progressive_after_payment_qr",
+        "payment_qr_sent_at": payment_qr_sent_at.isoformat(),
+        "last_polled_at": now.isoformat(),
+        "next_mail_poll_at": next_mail_poll_at.isoformat(),
+        "current_interval_seconds": next_interval,
+        "phase": phase,
+    }
+    case.payment_qr_sent_at = payment_qr_sent_at
+    case.next_mail_poll_at = next_mail_poll_at
+    case.mail_poll_strategy_json = next_state
+    extracted_fields = dict(case.extracted_fields_json or {})
+    extracted_fields[MAIL_POLL_STATE_KEY] = next_state
+    case.extracted_fields_json = extracted_fields
 
 
 def worker_summary(settings: AppSettings | None = None) -> dict[str, object]:
@@ -56,6 +149,7 @@ class OrchestratorWorker:
     intent_worker: IntentWorker = field(init=False, repr=False)
     mail_worker: MailIngestWorker = field(init=False, repr=False)
     underwriting_worker: UnderwritingWorker = field(init=False, repr=False)
+    wechat_outbound_worker: WeChatOutboundWorker = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         app_settings = self.settings or load_settings()
@@ -91,6 +185,12 @@ class OrchestratorWorker:
             heartbeat_host_name=self.heartbeat_host_name,
             heartbeat_run_id=self.heartbeat_run_id,
         )
+        self.wechat_outbound_worker = WeChatOutboundWorker(
+            db_session=self.db_session,
+            settings=app_settings,
+            heartbeat_host_name=self.heartbeat_host_name,
+            heartbeat_run_id=self.heartbeat_run_id,
+        )
 
     def _heartbeat(self) -> WorkerHeartbeatRecorder:
         return WorkerHeartbeatRecorder(
@@ -113,15 +213,30 @@ class OrchestratorWorker:
         statement = select(func.count(IssuanceCase.id)).where(IssuanceCase.status == CaseStatus.READY_FOR_UNDERWRITING)
         return int(self.db_session.exec(statement).one())
 
-    def _mail_active_case_count(self) -> int:
-        statement = select(func.count(IssuanceCase.id)).where(IssuanceCase.status.in_(MAIL_ACTIVE_CASE_STATUSES))
+    def _pending_outbound_count(self) -> int:
+        statement = select(func.count(OutboundMessage.id)).where(
+            OutboundMessage.send_status == "pending",
+            OutboundMessage.channel == "wechat_desktop",
+        )
         return int(self.db_session.exec(statement).one())
+
+    def _mail_due_cases(self, *, now: datetime | None = None) -> list[IssuanceCase]:
+        current = now or datetime.now(timezone.utc)
+        statement = select(IssuanceCase).where(
+            IssuanceCase.status.in_(tuple(MAIL_ALWAYS_ACTIVE_CASE_STATUSES | {CaseStatus.PAYMENT_QR_SENT}))
+        )
+        cases = list(self.db_session.exec(statement))
+        return [case for case in cases if _case_is_due_for_mail_poll(case, now=current)]
+
+    def _mail_active_case_count(self) -> int:
+        return len(self._mail_due_cases())
 
     def _snapshot(self) -> dict[str, int]:
         return {
             "pending_media_count": self._pending_media_count(),
             "pending_event_count": self._pending_event_count(),
             "ready_underwriting_count": self._ready_underwriting_count(),
+            "pending_outbound_count": self._pending_outbound_count(),
             "mail_active_case_count": self._mail_active_case_count(),
         }
 
@@ -172,15 +287,31 @@ class OrchestratorWorker:
                     "reason": "no_ready_cases",
                 }
 
-            mail_active_case_count = self._mail_active_case_count()
-            if mail_active_case_count > 0:
+            pending_event_count = self._pending_event_count()
+            pending_outbound_count = self._pending_outbound_count()
+            if pending_outbound_count > 0 and pending_event_count == 0:
+                triggered_jobs.append("wechat_outbound")
+                results["wechat_outbound"] = self.wechat_outbound_worker.run_once(limit_messages=pending_outbound_count)
+            else:
+                results["wechat_outbound"] = {
+                    "worker": "wechat_outbound_worker",
+                    "status": "skipped",
+                    "reason": "pending_events_present" if pending_event_count > 0 else "no_pending_outbound",
+                }
+
+            due_mail_cases = self._mail_due_cases()
+            if due_mail_cases:
                 triggered_jobs.append("mail")
                 results["mail"] = self.mail_worker.run_once(max_results=mail_max_results)
+                poll_completed_at = datetime.now(timezone.utc)
+                for case in due_mail_cases:
+                    _advance_case_mail_poll_state(case, now=poll_completed_at)
+                    self.db_session.add(case)
             else:
                 results["mail"] = {
                     "worker": "mail_ingest_worker",
                     "status": "skipped",
-                    "reason": "no_mail_active_cases",
+                    "reason": "no_due_mail_cases",
                 }
 
             after = self._snapshot()
@@ -189,6 +320,8 @@ class OrchestratorWorker:
                 results.get("intent", {}).get("processed_count") or 0
             ) + int(results.get("mail", {}).get("poll", {}).get("processed_count") or 0) + int(
                 results.get("underwriting", {}).get("processed_count") or 0
+            ) + int(
+                results.get("wechat_outbound", {}).get("sent_count") or 0
             )
             summary = {
                 "worker": "orchestrator_worker",

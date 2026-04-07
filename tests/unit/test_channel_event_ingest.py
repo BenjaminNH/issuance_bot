@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 
 from issuance_bot.app.workers.channel_worker import ChannelWorkerOutcome
 from issuance_bot.domain.enums import MessageType, ProcessingStatus
-from issuance_bot.infra.db.models import ChatSession, InboundEvent, MediaAsset
+from issuance_bot.infra.db.models import ChatSession, InboundEvent, MediaAsset, OutboundMessage
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 from issuance_bot.services.channel_event_ingest import ChannelEventIngestService, build_event_fingerprint
@@ -212,3 +212,129 @@ def test_channel_event_ingest_corrects_real_image_extension_before_media_record(
     assert summary.created_media_assets == 1
     assert media_asset.file_path.endswith(".png")
     assert media_asset.mime_type == "image/png"
+
+
+def test_channel_event_ingest_marks_outbound_text_as_observed_without_creating_inbound_event(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            OutboundMessage(
+                id="outbound-text-1",
+                session_id="wechat_desktop:testbot",
+                channel="wechat_desktop",
+                message_type=MessageType.TEXT,
+                text_preview="支付二维码已生成，请在时效内扫码支付。",
+                normalized_text="支付二维码已生成，请在时效内扫码支付。",
+                send_status="sent",
+                sent_at=datetime.now(timezone.utc),
+            )
+        )
+        session.commit()
+
+        service = ChannelEventIngestService(session)
+        outcome = ChannelWorkerOutcome(
+            status="messages_detected",
+            session_name="testbot",
+            unread_count=1,
+            window_size=10,
+            new_messages=[{"type": "text", "title": "支付二维码已生成，请在时效内扫码支付。", "index": 0}],
+            current_messages=[{"type": "text", "title": "支付二维码已生成，请在时效内扫码支付。", "index": 0}],
+        )
+        summary = service.ingest_poll_outcome(outcome)
+
+        inbound_events = list(session.exec(select(InboundEvent)))
+        outbound = session.get(OutboundMessage, "outbound-text-1")
+
+    assert summary.created_events == 0
+    assert summary.skipped_events == 1
+    assert len(inbound_events) == 0
+    assert outbound is not None
+    assert outbound.send_status == "observed_in_chat"
+    assert outbound.observed_in_chat_at is not None
+
+
+def test_channel_event_ingest_marks_outbound_image_as_observed_by_media_hash(tmp_path: Path) -> None:
+    image_path = tmp_path / "outbound-image.jpg"
+    image_path.write_bytes(b"outbound-image-binary")
+    media_adapter = _FakeMediaAdapter(image_paths=[image_path])
+
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            OutboundMessage(
+                id="outbound-image-1",
+                session_id="wechat_desktop:testbot",
+                channel="wechat_desktop",
+                message_type=MessageType.IMAGE,
+                file_path=str(image_path),
+                media_hash="5177b5ae73af7f01fc0bbb5045785c1d",
+                send_status="sent",
+                sent_at=datetime(2026, 3, 24, 15, 30, tzinfo=timezone.utc),
+            )
+        )
+        session.commit()
+
+        service = ChannelEventIngestService(session)
+        outcome = ChannelWorkerOutcome(
+            status="messages_detected",
+            session_name="testbot",
+            unread_count=1,
+            window_size=10,
+            new_messages=[{"type": "image", "title": "图片", "index": 0}],
+            current_messages=[{"type": "image", "title": "图片", "index": 0}],
+        )
+        summary = service.ingest_poll_outcome(outcome, media_adapter=media_adapter)
+
+        inbound_events = list(session.exec(select(InboundEvent)))
+        media_assets = list(session.exec(select(MediaAsset)))
+        outbound = session.get(OutboundMessage, "outbound-image-1")
+
+    assert summary.created_events == 0
+    assert summary.created_media_assets == 0
+    assert summary.skipped_events == 1
+    assert len(inbound_events) == 0
+    assert len(media_assets) == 0
+    assert outbound is not None
+    assert outbound.send_status == "observed_in_chat"
+    assert outbound.observed_in_chat_at is not None
+    assert len(media_adapter.download_calls) == 1
+
+
+def test_channel_event_ingest_keeps_unmatched_text_as_inbound_event(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            OutboundMessage(
+                id="outbound-text-miss",
+                session_id="wechat_desktop:testbot",
+                channel="wechat_desktop",
+                message_type=MessageType.TEXT,
+                text_preview="支付二维码已生成，请在时效内扫码支付。",
+                normalized_text="支付二维码已生成，请在时效内扫码支付。",
+                send_status="sent",
+                sent_at=datetime(2026, 3, 24, 15, 30, tzinfo=timezone.utc),
+            )
+        )
+        session.commit()
+
+        service = ChannelEventIngestService(session)
+        outcome = ChannelWorkerOutcome(
+            status="messages_detected",
+            session_name="testbot",
+            unread_count=1,
+            window_size=10,
+            new_messages=[{"type": "text", "title": "客户补充了新车架号", "index": 0}],
+            current_messages=[{"type": "text", "title": "客户补充了新车架号", "index": 0}],
+        )
+        summary = service.ingest_poll_outcome(outcome)
+
+        inbound_events = list(session.exec(select(InboundEvent)))
+        outbound = session.get(OutboundMessage, "outbound-text-miss")
+
+    assert summary.created_events == 1
+    assert summary.skipped_events == 0
+    assert len(inbound_events) == 1
+    assert inbound_events[0].text_preview == "客户补充了新车架号"
+    assert outbound is not None
+    assert outbound.send_status == "sent"
+    assert outbound.observed_in_chat_at is None

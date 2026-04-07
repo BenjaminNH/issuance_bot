@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import struct
 
 from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
 from issuance_bot.domain.enums import MessageType
@@ -212,3 +213,149 @@ def test_prepare_save_dialog_destination_uses_filename_then_directory_then_save(
     assert pressed == ["enter"]
     assert filename_input.values == ["policy-image.jpg"]
     assert address_bar.values == [str(target_dir.resolve())]
+
+
+def test_image_click_candidates_include_left_then_right_fallback() -> None:
+    adapter = WeChatDesktopAdapter(
+        dependency_loader=lambda _: None,
+        window_enumerator=lambda: [],
+    )
+
+    candidates = adapter._image_click_candidates(
+        {
+            "click_x": 120,
+            "alt_click_x": 880,
+            "click_y": 360,
+        }
+    )
+
+    assert candidates == [(120, 360), (880, 360)]
+
+
+class _FakeSendButton:
+    def __init__(self, text: str = "发送") -> None:
+        self._text = text
+        self.clicked = False
+        self._rect = _Rect(left=0, top=0, right=100, bottom=24)
+
+    def friendly_class_name(self) -> str:
+        return "Button"
+
+    def is_visible(self) -> bool:
+        return True
+
+    def window_text(self) -> str:
+        return self._text
+
+    def click_input(self) -> None:
+        self.clicked = True
+
+    def rectangle(self) -> _Rect:
+        return self._rect
+
+
+class _FakeInputField:
+    def __init__(self) -> None:
+        self.clicked = False
+
+    def click_input(self) -> None:
+        self.clicked = True
+
+
+class _FakeWindow:
+    def __init__(self, controls: list[object]) -> None:
+        self._controls = controls
+        self.focused = False
+        self.typed_keys: list[str] = []
+
+    def descendants(self) -> list[object]:
+        return list(self._controls)
+
+    def set_focus(self) -> None:
+        self.focused = True
+
+    def type_keys(self, keys: str) -> None:
+        self.typed_keys.append(keys)
+
+
+class _FakeClipboard:
+    CF_HDROP = 15
+
+    def __init__(self) -> None:
+        self.opened = False
+        self.cleared = False
+        self.records: list[tuple[int, bytes]] = []
+
+    def OpenClipboard(self) -> None:
+        self.opened = True
+
+    def EmptyClipboard(self) -> None:
+        self.cleared = True
+
+    def SetClipboardData(self, fmt: int, data: bytes) -> None:
+        self.records.append((fmt, data))
+
+    def CloseClipboard(self) -> None:
+        self.opened = False
+
+
+class _FakePyAutoGui:
+    def __init__(self) -> None:
+        self.clicks: list[tuple[int, int]] = []
+
+    def click(self, x: int, y: int) -> None:
+        self.clicks.append((x, y))
+
+
+def test_set_file_clipboard_writes_cfhdrop_payload(tmp_path: Path) -> None:
+    fake_clipboard = _FakeClipboard()
+    adapter = WeChatDesktopAdapter(
+        dependency_loader=lambda name: fake_clipboard if name == "win32clipboard" else None,
+        window_enumerator=lambda: [],
+    )
+    target = tmp_path / "payment-qr-share.png"
+    target.write_bytes(b"img")
+
+    adapter._set_file_clipboard(target)
+
+    assert fake_clipboard.cleared is True
+    assert len(fake_clipboard.records) == 1
+    fmt, payload = fake_clipboard.records[0]
+    assert fmt == fake_clipboard.CF_HDROP
+    assert struct.unpack("Iiiii", payload[:20]) == (20, 0, 0, 0, 1)
+    assert str(target.resolve()).encode("utf-16-le") in payload
+
+
+def test_find_send_button_matches_plain_and_shortcut_labels() -> None:
+    plain = _FakeSendButton("发送")
+    shortcut = _FakeSendButton("发送(S)")
+    adapter = WeChatDesktopAdapter(
+        dependency_loader=lambda _: None,
+        window_enumerator=lambda: [],
+    )
+    window = _FakeWindow([shortcut])
+
+    assert adapter._find_send_button(window) is shortcut
+    assert adapter._find_send_button(_FakeWindow([plain])) is plain
+
+
+def test_send_file_uses_window_paste_then_clicks_send_button(tmp_path: Path) -> None:
+    fake_clipboard = _FakeClipboard()
+    fake_pyautogui = _FakePyAutoGui()
+    send_button = _FakeSendButton("发送")
+    window = _FakeWindow([send_button])
+    target = tmp_path / "payment-qr-share.png"
+    target.write_bytes(b"img")
+
+    adapter = WeChatDesktopAdapter(
+        dependency_loader=lambda name: fake_clipboard if name == "win32clipboard" else fake_pyautogui if name == "pyautogui" else None,
+        window_enumerator=lambda: [],
+    )
+    adapter._get_wechat_window = lambda: {"window": window}  # type: ignore[method-assign]
+
+    result = adapter.send_file(target)
+
+    assert result["success"] is True
+    assert window.focused is True
+    assert window.typed_keys == ["^v"]
+    assert fake_pyautogui.clicks == [(50, 12)]

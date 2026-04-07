@@ -11,6 +11,7 @@ __all__ = [
     "OrchestratorWorker",
     "PipelineWorker",
     "UnderwritingWorker",
+    "WeChatOutboundWorker",
     "channel_worker_summary",
     "intent_worker_summary",
     "mail_ingest_worker_summary",
@@ -19,6 +20,7 @@ __all__ = [
     "orchestrator_worker_summary",
     "pipeline_worker_summary",
     "underwriting_worker_summary",
+    "wechat_outbound_worker_summary",
 ]
 
 
@@ -55,6 +57,10 @@ def __getattr__(name: str) -> object:
         from issuance_bot.app.workers.underwriting_worker import UnderwritingWorker
 
         return UnderwritingWorker
+    if name == "WeChatOutboundWorker":
+        from issuance_bot.app.workers.wechat_outbound_worker import WeChatOutboundWorker
+
+        return WeChatOutboundWorker
     if name in {"ChannelWorker", "ChannelWorkerOutcome", "channel_worker_summary"}:
         from issuance_bot.app.workers.channel_worker import ChannelWorker, ChannelWorkerOutcome, worker_summary
 
@@ -89,6 +95,10 @@ def __getattr__(name: str) -> object:
         return worker_summary
     if name == "orchestrator_worker_summary":
         from issuance_bot.app.workers.orchestrator_worker import worker_summary
+
+        return worker_summary
+    if name == "wechat_outbound_worker_summary":
+        from issuance_bot.app.workers.wechat_outbound_worker import worker_summary
 
         return worker_summary
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -209,6 +209,39 @@ class WeChatDesktopAdapter:
         ctrl = self._find_control_by_suffix(window, self.CURRENT_CHAT_NAME_LABEL_ID)
         return ctrl.window_text() if ctrl else None
 
+    def _find_send_button(self, window: Any) -> Any | None:
+        for ctrl in window.descendants():
+            try:
+                if ctrl.friendly_class_name() != "Button" or not ctrl.is_visible():
+                    continue
+                text = str(ctrl.window_text() or "").strip()
+                if text == "发送" or text.startswith("发送("):
+                    return ctrl
+            except Exception:
+                pass
+        return None
+
+    def _set_file_clipboard(self, file_path: Path) -> None:
+        win32clipboard = self._dependency_loader("win32clipboard")
+
+        path_bytes = (str(file_path.resolve()) + "\0\0").encode("utf-16-le")
+        dropfiles_header = struct.pack("Iiiii", 20, 0, 0, 0, 1)
+        data = dropfiles_header + path_bytes
+
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32clipboard.CF_HDROP, data)
+        finally:
+            win32clipboard.CloseClipboard()
+
+    def _click_control_center(self, control: Any) -> None:
+        pyautogui = self._dependency_loader("pyautogui")
+        rect = control.rectangle()
+        center_x = (rect.left + rect.right) // 2
+        center_y = (rect.top + rect.bottom) // 2
+        pyautogui.click(center_x, center_y)
+
     def scan_visible_sessions(self) -> dict[str, Any]:
         try:
             ctx = self._get_wechat_window()
@@ -321,6 +354,14 @@ class WeChatDesktopAdapter:
             window = ctx["window"]
         except RuntimeError as exc:
             return {"success": False, "error": str(exc)}
+
+        current_chat_name = str(self._find_current_chat_name(window) or "").strip()
+        if current_chat_name == session_name:
+            return {
+                "success": True,
+                "session_name": session_name,
+                "action": "already_selected",
+            }
 
         target_id = f"{self.SESSION_ITEM_PREFIX}{session_name}"
         ctrl = self._find_control_by_auto_id(window, target_id)
@@ -629,6 +670,7 @@ class WeChatDesktopAdapter:
                         },
                         "width": width,
                         "click_x": rect.left + int(width * 0.10),
+                        "alt_click_x": rect.right - int(width * 0.10),
                         "click_y": (rect.top + rect.bottom) // 2,
                     }
                 )
@@ -636,6 +678,18 @@ class WeChatDesktopAdapter:
                 pass
 
         return {"success": True, "image_count": len(images), "images": images}
+
+    def _image_click_candidates(self, image_info: dict[str, Any]) -> list[tuple[int, int]]:
+        click_y = int(image_info["click_y"])
+        candidates: list[tuple[int, int]] = []
+        primary_x = int(image_info["click_x"])
+        candidates.append((primary_x, click_y))
+        alt_click_x = image_info.get("alt_click_x")
+        if alt_click_x is not None:
+            alt_x = int(alt_click_x)
+            if alt_x != primary_x:
+                candidates.append((alt_x, click_y))
+        return candidates
 
     def download_image(self, image_info: dict[str, Any], filename: str | None = None) -> dict[str, Any]:
         try:
@@ -656,12 +710,21 @@ class WeChatDesktopAdapter:
         full_path = self._save_dir / filename
 
         try:
-            pyautogui.rightClick(image_info["click_x"], image_info["click_y"])
-            time.sleep(1)
-            self._select_save_as_by_keyboard(press_fn=pyautogui.press)
-            dialog = self._locate_save_dialog(timeout_seconds=3.0)
+            dialog = None
+            click_candidates = self._image_click_candidates(image_info)
+            for click_x, click_y in click_candidates:
+                pyautogui.rightClick(click_x, click_y)
+                time.sleep(1)
+                self._select_save_as_by_keyboard(press_fn=pyautogui.press)
+                dialog = self._locate_save_dialog(timeout_seconds=2.0)
+                if dialog is not None:
+                    break
+                try:
+                    pyautogui.click(click_x, click_y)
+                except Exception:
+                    pass
+                time.sleep(0.4)
             if dialog is None:
-                pyautogui.press("escape")
                 return {"success": False, "error": "Save dialog not found"}
 
             self._prepare_save_dialog_destination(
@@ -778,28 +841,21 @@ class WeChatDesktopAdapter:
         if not resolved_path.exists():
             return {"success": False, "error": f"File not found: {resolved_path}"}
 
-        input_field = self._find_input_field(window)
-        if not input_field:
-            return {"success": False, "error": "Input field not found"}
-
         try:
-            path_bytes = (str(resolved_path) + "\0\0").encode("utf-16-le")
-            dropfiles_header = struct.pack("Iiiii", 20, 0, 0, 0, 1)
-            data = dropfiles_header + path_bytes
-
-            win32clipboard.OpenClipboard()
+            self._set_file_clipboard(resolved_path)
+            time.sleep(0.2)
             try:
-                win32clipboard.EmptyClipboard()
-                win32clipboard.SetClipboardData(win32clipboard.CF_HDROP, data)
-            finally:
-                win32clipboard.CloseClipboard()
-
-            time.sleep(0.2)
-            input_field.click_input()
-            time.sleep(0.2)
-            pyautogui.hotkey("ctrl", "v")
-            time.sleep(1)
-            input_field.type_keys("{ENTER}")
+                window.set_focus()
+            except Exception:
+                pass
+            time.sleep(0.3)
+            window.type_keys("^v")
+            time.sleep(1.2)
+            send_button = self._find_send_button(window)
+            if send_button is not None:
+                self._click_control_center(send_button)
+            else:
+                window.type_keys("{ENTER}")
             time.sleep(0.5)
             return {
                 "success": True,

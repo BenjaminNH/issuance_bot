@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import mimetypes
+from datetime import timedelta
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from sqlmodel import Session
 
@@ -13,10 +18,37 @@ from issuance_bot.app.workers.heartbeat import (
 from issuance_bot.adapters.carrier.bpic_motor import BpicMotorAdapter
 from issuance_bot.adapters.carrier.base import CarrierAdapter
 from issuance_bot.adapters.channel.wechat_desktop import WeChatDesktopAdapter
-from issuance_bot.domain.enums import CaseStatus
-from issuance_bot.infra.db.models import ChatSession, IssuanceCase
-from issuance_bot.infra.db.repositories import UnderwritingRepository
+from issuance_bot.domain.enums import CaseStatus, MessageType
+from issuance_bot.infra.db.models import ChatSession, IssuanceCase, utc_now
+from issuance_bot.infra.db.repositories import OutboundRepository, UnderwritingRepository
 from issuance_bot.infra.settings import AppSettings, load_settings
+
+
+MAIL_POLL_STATE_KEY = "_mail_poll_state"
+MAIL_POLL_INITIAL_DELAY_SECONDS = 120
+
+
+def _calculate_media_hash(file_path: Path) -> str:
+    return hashlib.md5(file_path.read_bytes()).hexdigest()
+
+
+def _build_payment_qr_mail_poll_state(now: Any | None = None) -> dict[str, Any]:
+    sent_at = now or utc_now()
+    next_poll_at = sent_at + timedelta(seconds=MAIL_POLL_INITIAL_DELAY_SECONDS)
+    return {
+        "mode": "progressive_after_payment_qr",
+        "payment_qr_sent_at": sent_at.isoformat(),
+        "last_polled_at": None,
+        "next_mail_poll_at": next_poll_at.isoformat(),
+        "current_interval_seconds": 60,
+        "phase": "initial_delay",
+    }
+
+
+def _with_payment_qr_mail_poll_state(case: IssuanceCase, *, mail_poll_state: dict[str, Any]) -> dict[str, Any]:
+    extracted_fields = dict(case.extracted_fields_json or {})
+    extracted_fields[MAIL_POLL_STATE_KEY] = dict(mail_poll_state)
+    return extracted_fields
 
 
 def build_carrier_adapters(settings: AppSettings) -> dict[str, CarrierAdapter]:
@@ -109,8 +141,6 @@ class UnderwritingWorker:
         repository: UnderwritingRepository,
         adapters: dict[str, Any],
     ) -> dict[str, object]:
-        app_settings = self.settings or load_settings()
-        channel_adapters = self.channel_adapters or build_channel_adapters(app_settings)
         carrier_code = self._resolve_carrier_code(case)
         if carrier_code is not None and case.carrier_code != carrier_code:
             repository.update_case(case, carrier_code=carrier_code)
@@ -176,13 +206,17 @@ class UnderwritingWorker:
             repository.update_case(case, status=CaseStatus.AWAITING_PAYMENT, payment_status="pending")
             payment_artifact = adapter.fetch_payment_artifact(case)
             if payment_artifact is not None:
-                payment_delivery = self._deliver_payment_artifact(
+                payment_delivery = self._enqueue_payment_artifact(
                     case=case,
                     artifact=payment_artifact,
-                    channel_adapters=channel_adapters,
                 )
-                if payment_delivery.get("delivered"):
-                    repository.update_case(case, status=CaseStatus.PAYMENT_QR_SENT, payment_status="qr_sent")
+                if payment_delivery.get("queued"):
+                    repository.update_case(
+                        case,
+                        status=CaseStatus.AWAITING_PAYMENT,
+                        payment_status="pending",
+                        delivery_status="payment_qr_queued",
+                    )
         elif submission.status == "submitted":
             repository.update_case(case, status=CaseStatus.UNDERWRITING_IN_PROGRESS)
         elif submission.status in {"blocked", "failed"}:
@@ -222,42 +256,91 @@ class UnderwritingWorker:
             return session_id.split(":", 1)[1].strip() or None
         return None
 
-    def _deliver_payment_artifact(
+    def _enqueue_payment_artifact(
         self,
         *,
         case: IssuanceCase,
         artifact: Any,
-        channel_adapters: dict[str, Any],
     ) -> dict[str, Any]:
         session_name = self._resolve_session_name(case)
         if case.source_channel != "wechat_desktop":
             return {
-                "delivered": False,
+                "queued": False,
                 "reason": "unsupported_channel",
                 "source_channel": case.source_channel,
             }
         if not session_name:
             return {
-                "delivered": False,
+                "queued": False,
                 "reason": "missing_session_name",
             }
-        adapter = channel_adapters.get("wechat_desktop")
-        if adapter is None:
-            return {
-                "delivered": False,
-                "reason": "wechat_adapter_unavailable",
-                "session_name": session_name,
-            }
 
-        text_result = adapter.send_text(
-            f"支付二维码已生成，请在时效内扫码支付。\n{artifact.summary}",
-            session_name=session_name,
+        repository = OutboundRepository(self.db_session)
+        text_payload = f"支付二维码已生成，请在时效内扫码支付。\n{artifact.summary}"
+        base_dedupe_key = f"{case.id}:{artifact.artifact_type}:{artifact.location}"
+        text_dedupe_key = f"{base_dedupe_key}:text"
+        file_dedupe_key = f"{base_dedupe_key}:file"
+        artifact_path = Path(str(artifact.location)).resolve()
+        mime_type, _ = mimetypes.guess_type(artifact_path.name)
+        media_hash = _calculate_media_hash(artifact_path) if artifact_path.exists() else None
+        file_message_type = (
+            MessageType.IMAGE
+            if str(mime_type or "").startswith("image/")
+            else MessageType.FILE
         )
-        file_result = adapter.send_file(artifact.location, session_name=session_name)
-        delivered = bool(file_result.get("success"))
+
+        text_message = repository.find_by_dedupe_key(
+            session_id=case.source_session_id,
+            dedupe_key=text_dedupe_key,
+        )
+        if text_message is None:
+            text_message = repository.create_outbound_message(
+                message_id=f"out_{uuid4().hex}",
+                session_id=case.source_session_id,
+                case_id=case.id,
+                channel="wechat_desktop",
+                message_type=MessageType.TEXT,
+                text_preview=text_payload,
+                normalized_text=text_payload.strip(),
+                file_path=None,
+                media_hash=None,
+                mime_type=None,
+                dedupe_key=text_dedupe_key,
+                raw_payload_json={"kind": "payment_qr_text", "artifact_type": artifact.artifact_type},
+            )
+
+        file_message = repository.find_by_dedupe_key(
+            session_id=case.source_session_id,
+            dedupe_key=file_dedupe_key,
+        )
+        if file_message is None:
+            file_message = repository.create_outbound_message(
+                message_id=f"out_{uuid4().hex}",
+                session_id=case.source_session_id,
+                case_id=case.id,
+                channel="wechat_desktop",
+                message_type=file_message_type,
+                text_preview=None,
+                normalized_text=None,
+                file_path=str(artifact_path),
+                media_hash=media_hash,
+                mime_type=mime_type,
+                dedupe_key=file_dedupe_key,
+                raw_payload_json={"kind": "payment_qr_file", "artifact_type": artifact.artifact_type},
+            )
+        else:
+            if not str(file_message.file_path or "").strip():
+                file_message.file_path = str(artifact_path)
+            if not str(file_message.media_hash or "").strip() and media_hash:
+                file_message.media_hash = media_hash
+            if not str(file_message.mime_type or "").strip() and mime_type:
+                file_message.mime_type = mime_type
+            if file_message.message_type == MessageType.UNKNOWN:
+                file_message.message_type = file_message_type
+            self.db_session.add(file_message)
         return {
-            "delivered": delivered,
+            "queued": True,
             "session_name": session_name,
-            "text_result": text_result,
-            "file_result": file_result,
+            "text_message_id": text_message.id,
+            "file_message_id": file_message.id,
         }

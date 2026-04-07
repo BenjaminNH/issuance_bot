@@ -18,6 +18,7 @@ from issuance_bot.app.workers.ocr_worker import OcrWorker, build_ocr_provider, o
 from issuance_bot.app.workers.orchestrator_worker import OrchestratorWorker
 from issuance_bot.app.workers.pipeline_worker import PipelineWorker
 from issuance_bot.app.workers.underwriting_worker import UnderwritingWorker, build_carrier_adapters
+from issuance_bot.app.workers.wechat_outbound_worker import WeChatOutboundWorker
 from issuance_bot.infra.db.session import session_scope
 from issuance_bot.services.intent_eval import IntentEvalDatasetExporter, IntentEvalRunner
 
@@ -402,6 +403,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "--allow-live-submission",
         action="store_true",
         help="Explicitly allow live carrier underwriting submission. Disabled by default for safety.",
+    )
+
+    wechat_outbound_sync_parser = subparsers.add_parser(
+        "wechat-outbound-sync-once",
+        help="Process pending outbound WeChat messages once and update queue delivery states.",
+    )
+    wechat_outbound_sync_parser.add_argument(
+        "--limit-messages",
+        type=int,
+        default=10,
+        help="Maximum number of pending outbound messages to send in one run.",
     )
 
     bpic_login_parser = subparsers.add_parser(
@@ -1310,6 +1322,18 @@ def main(argv: list[str] | None = None) -> int:
                 enable_live_submission=bool(args.allow_live_submission),
             )
             result = worker.run_once(limit_cases=int(args.limit_cases))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "wechat-outbound-sync-once":
+        context = build_app_context(env_file=env_file)
+        context.initialize_storage()
+        with session_scope(context.engine) as db_session:
+            worker = WeChatOutboundWorker(
+                db_session=db_session,
+                settings=context.settings,
+            )
+            result = worker.run_once(limit_messages=max(int(args.limit_messages), 1))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 

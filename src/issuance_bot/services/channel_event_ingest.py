@@ -4,16 +4,17 @@ import hashlib
 import json
 import mimetypes
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from issuance_bot.domain.enums import MessageType
 from issuance_bot.infra.db.models import utc_now
-from issuance_bot.infra.db.repositories import ChannelEventRepository
+from issuance_bot.infra.db.repositories import ChannelEventRepository, OutboundRepository
 
 if TYPE_CHECKING:
     from issuance_bot.app.workers.channel_worker import ChannelWorkerOutcome
+    from issuance_bot.infra.db.models import OutboundMessage
 
 
 DEFAULT_CHANNEL = "wechat_desktop"
@@ -160,9 +161,11 @@ class ChannelEventIngestService:
     db_session: Any
     channel: str = DEFAULT_CHANNEL
     repository: ChannelEventRepository = field(init=False)
+    outbound_repository: OutboundRepository = field(init=False)
 
     def __post_init__(self) -> None:
         self.repository = ChannelEventRepository(self.db_session)
+        self.outbound_repository = OutboundRepository(self.db_session)
 
     def load_recent_window(self, *, session_name: str, limit: int) -> list[dict[str, Any]]:
         session_id = build_session_id(channel=self.channel, session_name=session_name)
@@ -187,6 +190,13 @@ class ChannelEventIngestService:
         )
 
         summary = ChannelEventIngestSummary(status="ingested", session_id=session_id)
+        pending_outbound = self.outbound_repository.list_recent_messages_for_session(
+            session_id=session_id,
+            limit=max(20, len(outcome.new_messages) * 8),
+            statuses=("sent", "sending"),
+            include_observed=False,
+        )
+        consumed_outbound_ids: set[str] = set()
         current_messages = list(outcome.current_messages)
         window_signature = build_window_signature(current_messages)
         start_index = max(len(current_messages) - len(outcome.new_messages), 0)
@@ -223,6 +233,73 @@ class ChannelEventIngestService:
                 continue
 
             title = str(message.get("title", "")).strip()
+            if message_type == MessageType.IMAGE and media_adapter is not None and image_info is not None:
+                filename = _image_filename(
+                    session_name=outcome.session_name,
+                    captured_at=captured_at,
+                    sequence=image_cursor,
+                )
+                download_result = media_adapter.download_image(image_info, filename=filename)
+                if not download_result.get("success"):
+                    continue
+
+                file_path = Path(str(download_result["path"])).resolve()
+                if not file_path.exists():
+                    continue
+                file_path = _normalize_downloaded_image_path(file_path)
+                media_hash = _calculate_media_hash(file_path)
+                outbound_match = _match_outbound_media(
+                    outbound_messages=pending_outbound,
+                    consumed_outbound_ids=consumed_outbound_ids,
+                    media_hash=media_hash,
+                )
+                if outbound_match is not None:
+                    self.outbound_repository.mark_observed_in_chat(outbound_match, observed_at=captured_at)
+                    summary.skipped_events += 1
+                    continue
+
+                event = self.repository.create_inbound_event(
+                    event_id=_stable_event_id(fingerprint),
+                    session_id=session_id,
+                    captured_at=captured_at,
+                    message_type=message_type,
+                    text_preview=_message_text_preview(message_type, title),
+                    sender_name=message.get("sender_name"),
+                    fingerprint=fingerprint,
+                    raw_payload=_message_payload(
+                        message=message,
+                        outcome=outcome,
+                        window_index=window_index,
+                        window_signature=window_signature,
+                    ),
+                )
+                summary.created_events += 1
+
+                if self.repository.find_media_by_hash(session_id=session_id, media_hash=media_hash) is not None:
+                    continue
+                mime_type, _ = mimetypes.guess_type(file_path.name)
+                self.repository.create_media_asset(
+                    media_id=_stable_media_id(event.id, media_hash),
+                    event_id=event.id,
+                    session_id=session_id,
+                    file_path=str(file_path),
+                    media_hash=media_hash,
+                    mime_type=mime_type,
+                )
+                summary.created_media_assets += 1
+                continue
+
+            outbound_text_match = _match_outbound_text(
+                outbound_messages=pending_outbound,
+                consumed_outbound_ids=consumed_outbound_ids,
+                session_captured_at=captured_at,
+                text=title,
+            )
+            if outbound_text_match is not None:
+                self.outbound_repository.mark_observed_in_chat(outbound_text_match, observed_at=captured_at)
+                summary.skipped_events += 1
+                continue
+
             event = self.repository.create_inbound_event(
                 event_id=_stable_event_id(fingerprint),
                 session_id=session_id,
@@ -240,37 +317,70 @@ class ChannelEventIngestService:
             )
             summary.created_events += 1
 
-            if message_type != MessageType.IMAGE or media_adapter is None or image_info is None:
-                continue
-            filename = _image_filename(
-                session_name=outcome.session_name,
-                captured_at=captured_at,
-                sequence=image_cursor,
-            )
-            download_result = media_adapter.download_image(image_info, filename=filename)
-            if not download_result.get("success"):
-                continue
-
-            file_path = Path(str(download_result["path"])).resolve()
-            if not file_path.exists():
-                continue
-            file_path = _normalize_downloaded_image_path(file_path)
-
-            media_hash = _calculate_media_hash(file_path)
-            if self.repository.find_media_by_hash(session_id=session_id, media_hash=media_hash) is not None:
-                continue
-
-            mime_type, _ = mimetypes.guess_type(file_path.name)
-            self.repository.create_media_asset(
-                media_id=_stable_media_id(event.id, media_hash),
-                event_id=event.id,
-                session_id=session_id,
-                file_path=str(file_path),
-                media_hash=media_hash,
-                mime_type=mime_type,
-            )
-            summary.created_media_assets += 1
-
         self.repository.touch_chat_session_updated_at(session_id, captured_at=captured_at)
         self.db_session.commit()
         return summary
+
+
+_OUTBOUND_TEXT_RECONCILE_WINDOW = timedelta(minutes=20)
+
+
+def _normalize_outbound_text(value: str | None) -> str:
+    text = str(value or "").strip().replace("\r\n", "\n").replace("\r", "\n")
+    if not text:
+        return ""
+    collapsed_lines = [" ".join(line.split()) for line in text.split("\n")]
+    return "\n".join(line for line in collapsed_lines if line).strip()
+
+
+def _coerce_utc_datetime(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _match_outbound_media(
+    *,
+    outbound_messages: list["OutboundMessage"],
+    consumed_outbound_ids: set[str],
+    media_hash: str,
+) -> "OutboundMessage" | None:
+    normalized_hash = str(media_hash or "").strip().lower()
+    if not normalized_hash:
+        return None
+    for outbound in outbound_messages:
+        if outbound.id in consumed_outbound_ids:
+            continue
+        outbound_hash = str(outbound.media_hash or "").strip().lower()
+        if outbound_hash and outbound_hash == normalized_hash:
+            consumed_outbound_ids.add(outbound.id)
+            return outbound
+    return None
+
+
+def _match_outbound_text(
+    *,
+    outbound_messages: list["OutboundMessage"],
+    consumed_outbound_ids: set[str],
+    session_captured_at: datetime,
+    text: str | None,
+) -> "OutboundMessage" | None:
+    normalized_text = _normalize_outbound_text(text)
+    if not normalized_text:
+        return None
+    captured_at = _coerce_utc_datetime(session_captured_at)
+    for outbound in outbound_messages:
+        if outbound.id in consumed_outbound_ids:
+            continue
+        outbound_text = _normalize_outbound_text(outbound.normalized_text or outbound.text_preview)
+        if not outbound_text or outbound_text != normalized_text:
+            continue
+        reference_time = _coerce_utc_datetime(outbound.sent_at or outbound.updated_at or outbound.created_at)
+        if captured_at is not None and reference_time is not None:
+            if abs(captured_at - reference_time) > _OUTBOUND_TEXT_RECONCILE_WINDOW:
+                continue
+        consumed_outbound_ids.add(outbound.id)
+        return outbound
+    return None
