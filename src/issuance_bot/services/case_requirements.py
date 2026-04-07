@@ -5,6 +5,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
+from issuance_bot.services.premium_expression import (
+    PremiumExpressionResolution,
+    load_motorcycle_premium_catalog,
+    resolve_premium_expression,
+)
 
 
 DEFAULT_REQUIRED_MATERIALS = ("id_card", "vehicle_license")
@@ -25,12 +30,12 @@ DEFAULT_REQUIRED_MATERIAL_SPECS: tuple[dict[str, Any], ...] = (
         ],
     },
 )
-ACCIDENT_AMOUNT_PATTERNS = (
-    re.compile(r"意外险[^\d]{0,8}(\d{2,4})"),
-    re.compile(r"(\d{2,4})[^\d\n]{0,8}意外险"),
-    re.compile(r"出[^\d]{0,3}(\d{2,4})(?:元)?"),
-)
 MOBILE_PATTERN = re.compile(r"(?<!\d)(1[3-9]\d{9})(?!\d)")
+PARTY_HINT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("insured_person", re.compile(r"(?:保险出|保单出|被保险人|被保人)[^\S\r\n]*([^\s，,。；;:：]{2,8})")),
+    ("vehicle_owner", re.compile(r"(?:车主)[^\S\r\n]*([^\s，,。；;:：]{2,8})")),
+    ("policy_holder", re.compile(r"(?:投保人)[^\S\r\n]*([^\s，,。；;:：]{2,8})")),
+)
 MOTORCYCLE_LICENSE_CATEGORY_CODE_PATTERN = re.compile(r"(M11|M12|M13|M14|M15|M21|M22)", re.IGNORECASE)
 MOTORCYCLE_CATEGORY_CLASS_BY_CODE: dict[str, str] = {
     "M11": "ordinary_motorcycle",
@@ -53,20 +58,22 @@ MOTORCYCLE_CATEGORY_DISPLAY_BY_CODE: dict[str, str] = {
 
 
 def extract_explicit_accident_amount_from_text(text: str) -> int | None:
-    normalized = text.replace(" ", "")
-    for pattern in ACCIDENT_AMOUNT_PATTERNS:
-        match = pattern.search(normalized)
-        if match:
-            return int(match.group(1))
-    return None
+    resolution = resolve_premium_expression([text])
+    return resolution.resolved_accident_amount
 
 
-def extract_explicit_accident_amount_from_texts(text_fragments: list[str]) -> int | None:
-    for text in text_fragments:
-        explicit_amount = extract_explicit_accident_amount_from_text(text)
-        if explicit_amount is not None:
-            return explicit_amount
-    return None
+def extract_explicit_accident_amount_from_texts(
+    text_fragments: list[str],
+    *,
+    premium_catalog: dict[str, Any] | None = None,
+    premium_catalog_path: str | None = None,
+) -> int | None:
+    resolution = resolve_premium_expression(
+        text_fragments,
+        catalog=premium_catalog,
+        catalog_path=premium_catalog_path,
+    )
+    return resolution.resolved_accident_amount
 
 
 def extract_mobile_number_from_texts(text_fragments: list[str]) -> str | None:
@@ -83,6 +90,8 @@ class CaseRequirementsConfig:
     default_accident_insurance_amount: int = 200
     required_materials: tuple[str, ...] = DEFAULT_REQUIRED_MATERIALS
     required_material_specs: tuple[dict[str, Any], ...] = DEFAULT_REQUIRED_MATERIAL_SPECS
+    premium_catalog_path: str | None = None
+    premium_catalog: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -102,6 +111,7 @@ class CaseRequirementsSummary:
     extracted_fields: dict[str, Any]
     field_sources: dict[str, Any]
     vehicle_profile: dict[str, Any]
+    party_hints: dict[str, Any]
 
 
 @dataclass(slots=True)
@@ -116,7 +126,15 @@ class CaseRequirementsBuilder:
         existing_case: IssuanceCase | None = None,
     ) -> CaseRequirementsSummary:
         text_fragments = self._collect_texts(events)
-        accident_amount, amount_source = self._extract_accident_amount(text_fragments, existing_case=existing_case)
+        premium_catalog = self._resolve_premium_catalog()
+        premium_expression = self._extract_premium_expression(
+            text_fragments,
+            premium_catalog=premium_catalog,
+        )
+        accident_amount, amount_source = self._extract_accident_amount(
+            premium_expression=premium_expression,
+            existing_case=existing_case,
+        )
         required_material_specs = self._resolve_required_material_specs(existing_case=existing_case)
         required_materials = self._material_summary_from_specs(required_material_specs)
         received_materials = (
@@ -129,9 +147,13 @@ class CaseRequirementsBuilder:
         customer_display_name: str | None = existing_case.customer_display_name if existing_case else None
         contact_mobile = self._extract_existing_contact_mobile(existing_case)
         vehicle_profile = self._extract_existing_vehicle_profile(existing_case, extracted_fields=extracted_fields)
+        party_hints = self._extract_existing_party_hints(existing_case, extracted_fields=extracted_fields)
         explicit_mobile = extract_mobile_number_from_texts(text_fragments)
         if explicit_mobile:
             contact_mobile = explicit_mobile
+        explicit_party_hints = self._extract_party_hints(text_fragments)
+        if explicit_party_hints.get("mentions"):
+            party_hints = explicit_party_hints
 
         for result in ocr_results:
             doc_type = str(result.doc_type or "").strip()
@@ -160,6 +182,14 @@ class CaseRequirementsBuilder:
             extracted_fields["vehicle_profile"] = vehicle_profile
             if "vehicle_profile" not in field_sources:
                 field_sources["vehicle_profile"] = "ocr"
+        if premium_expression.expression_type != "unknown":
+            extracted_fields["premium_expression"] = premium_expression.as_dict()
+            field_sources["premium_expression"] = "chat_expression"
+        if party_hints.get("mentions"):
+            extracted_fields["party_hints"] = party_hints
+            extracted_fields["role_mentions"] = list(party_hints.get("mentions", []))
+            field_sources["party_hints"] = "chat_hint"
+            field_sources["role_mentions"] = "chat_hint"
         field_sources["accident_insurance_amount"] = amount_source
         material_requirements_ready = not missing_material_specs
         required_fields_ready = material_requirements_ready and bool(contact_mobile)
@@ -180,6 +210,7 @@ class CaseRequirementsBuilder:
             extracted_fields=extracted_fields,
             field_sources=field_sources,
             vehicle_profile=vehicle_profile,
+            party_hints=party_hints,
         )
 
     @staticmethod
@@ -194,15 +225,33 @@ class CaseRequirementsBuilder:
                 texts.append(raw_title)
         return [text for text in texts if text]
 
-    def _extract_accident_amount(
+    def _resolve_premium_catalog(self) -> dict[str, Any]:
+        if isinstance(self.config.premium_catalog, dict):
+            return self.config.premium_catalog
+        return load_motorcycle_premium_catalog(self.config.premium_catalog_path)
+
+    def _extract_premium_expression(
         self,
         text_fragments: list[str],
         *,
+        premium_catalog: dict[str, Any],
+    ) -> PremiumExpressionResolution:
+        return resolve_premium_expression(
+            text_fragments,
+            catalog=premium_catalog,
+            catalog_path=self.config.premium_catalog_path,
+        )
+
+    def _extract_accident_amount(
+        self,
+        *,
+        premium_expression: PremiumExpressionResolution,
         existing_case: IssuanceCase | None,
     ) -> tuple[int, str]:
-        explicit_amount = extract_explicit_accident_amount_from_texts(text_fragments)
-        if explicit_amount is not None:
-            return explicit_amount, "chat_explicit"
+        if premium_expression.resolved_accident_amount is not None:
+            if premium_expression.source == "chat_total_quote_catalog":
+                return int(premium_expression.resolved_accident_amount), "chat_total_quote_catalog"
+            return int(premium_expression.resolved_accident_amount), "chat_explicit"
         if existing_case is not None:
             return (
                 int(existing_case.accident_insurance_amount or self.config.default_accident_insurance_amount),
@@ -366,6 +415,48 @@ class CaseRequirementsBuilder:
         if isinstance(value, dict):
             return dict(value)
         return {}
+
+    @staticmethod
+    def _extract_existing_party_hints(
+        existing_case: IssuanceCase | None,
+        *,
+        extracted_fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        if existing_case is None:
+            return {"mentions": []}
+        value = extracted_fields.get("party_hints")
+        if isinstance(value, dict):
+            mentions = value.get("mentions")
+            if isinstance(mentions, list):
+                return {"mentions": [dict(item) for item in mentions if isinstance(item, dict)]}
+        return {"mentions": []}
+
+    @staticmethod
+    def _extract_party_hints(text_fragments: list[str]) -> dict[str, Any]:
+        mentions: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for text in text_fragments:
+            normalized_text = str(text or "").strip()
+            if not normalized_text:
+                continue
+            for role, pattern in PARTY_HINT_PATTERNS:
+                for match in pattern.finditer(normalized_text):
+                    name = str(match.group(1) or "").strip()
+                    if not name:
+                        continue
+                    key = (role, name)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    mentions.append(
+                        {
+                            "role": role,
+                            "name": name,
+                            "source": "chat_text",
+                            "text": normalized_text,
+                        }
+                    )
+        return {"mentions": mentions}
 
     def _merge_vehicle_profile(self, *, result: OcrResult, vehicle_profile: dict[str, Any]) -> dict[str, Any]:
         doc_type = str(result.doc_type or "").strip().lower()

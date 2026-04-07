@@ -594,7 +594,7 @@ def test_intent_rule_engine_waits_for_ocr_before_consuming_image_only_window(tmp
     assert cases == []
 
 
-def test_intent_rule_engine_updates_existing_case_amount_from_post_hoc_override(tmp_path: Path) -> None:
+def test_intent_rule_engine_updates_existing_case_amount_from_addon_override(tmp_path: Path) -> None:
     with _build_session(tmp_path) as session:
         session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
         session.add(
@@ -617,10 +617,10 @@ def test_intent_rule_engine_updates_existing_case_amount_from_post_hoc_override(
                 id="evt-text-1",
                 session_id="wechat_desktop:testbot",
                 message_type="text",
-                text_preview="出300",
+                text_preview="加300",
                 fingerprint="fp-1",
                 processed_status=ProcessingStatus.PENDING,
-                raw_payload={"type": "text", "title": "出300", "window_index": 0},
+                raw_payload={"type": "text", "title": "加300", "window_index": 0},
             )
         )
         session.commit()
@@ -634,6 +634,137 @@ def test_intent_rule_engine_updates_existing_case_amount_from_post_hoc_override(
     assert refreshed_case.accident_insurance_amount == 300
     assert refreshed_case.accident_insurance_amount_source == "chat_explicit"
     assert refreshed_case.status == CaseStatus.READY_FOR_UNDERWRITING
+
+
+def test_intent_rule_engine_updates_existing_case_amount_from_total_quote_catalog(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            IssuanceCase(
+                id="case-1",
+                source_session_id="wechat_desktop:testbot",
+                status=CaseStatus.READY_FOR_UNDERWRITING,
+                required_fields_ready=True,
+                required_materials_json=["id_card", "vehicle_license"],
+                received_materials_json=["id_card", "vehicle_license"],
+                missing_materials_json=[],
+                extracted_fields_json={"contact_mobile": "13812345678"},
+                field_sources_json={"contact_mobile": "chat_explicit"},
+                accident_insurance_amount=200,
+                accident_insurance_amount_source="default",
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-text-1",
+                session_id="wechat_desktop:testbot",
+                message_type="text",
+                text_preview="出456",
+                fingerprint="fp-total-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "text", "title": "出456", "window_index": 0},
+            )
+        )
+        session.commit()
+
+        engine = IntentRuleEngine(session)
+        summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
+        refreshed_case = session.get(IssuanceCase, "case-1")
+
+    assert summary["intent"] == IntentType.SUPPLEMENTARY_MATERIAL.value
+    assert refreshed_case is not None
+    assert refreshed_case.accident_insurance_amount == 300
+    assert refreshed_case.accident_insurance_amount_source == "chat_total_quote_catalog"
+    assert refreshed_case.status == CaseStatus.READY_FOR_UNDERWRITING
+
+
+def test_intent_rule_engine_detects_payment_related_text_for_open_case(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            IssuanceCase(
+                id="case-1",
+                source_session_id="wechat_desktop:testbot",
+                status=CaseStatus.PAYMENT_QR_SENT,
+                required_fields_ready=True,
+                required_materials_json=["id_card", "vehicle_license"],
+                received_materials_json=["id_card", "vehicle_license"],
+                missing_materials_json=[],
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-pay-1",
+                session_id="wechat_desktop:testbot",
+                message_type="text",
+                text_preview="已经付款了，麻烦查一下",
+                fingerprint="fp-pay-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "text", "title": "已经付款了，麻烦查一下", "window_index": 0},
+            )
+        )
+        session.commit()
+
+        engine = IntentRuleEngine(session)
+        summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
+
+        intent_run = session.exec(select(IntentRun)).one()
+
+    assert summary["intent"] == IntentType.PAYMENT_RELATED.value
+    assert intent_run.case_id == "case-1"
+    assert intent_run.result_intent == IntentType.PAYMENT_RELATED
+
+
+def test_intent_rule_engine_treats_payment_stage_screenshot_as_payment_related(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            IssuanceCase(
+                id="case-1",
+                source_session_id="wechat_desktop:testbot",
+                status=CaseStatus.PAYMENT_QR_SENT,
+                required_fields_ready=True,
+                required_materials_json=["id_card", "vehicle_license"],
+                received_materials_json=["id_card", "vehicle_license"],
+                missing_materials_json=[],
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-pay-img-1",
+                session_id="wechat_desktop:testbot",
+                message_type="image",
+                fingerprint="fp-pay-img-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "image", "title": "图片", "window_index": 0},
+            )
+        )
+        session.add(
+            MediaAsset(
+                id="media-pay-img-1",
+                event_id="evt-pay-img-1",
+                session_id="wechat_desktop:testbot",
+                file_path="var/channel/downloads/pay-proof.jpg",
+                media_hash="hash-pay-img-1",
+                ocr_status=OcrStatus.COMPLETED,
+                doc_type="other",
+            )
+        )
+        session.add(
+            OcrResult(
+                id="ocr-pay-img-1",
+                media_id="media-pay-img-1",
+                provider="tencent_ocr",
+                doc_type="other",
+                fields_json={"text": "微信支付 付款成功 交易单号 123"},
+            )
+        )
+        session.commit()
+
+        engine = IntentRuleEngine(session)
+        summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
+
+    assert summary["intent"] == IntentType.PAYMENT_RELATED.value
 
 
 def test_intent_rule_engine_creates_new_case_when_open_case_has_explicit_new_start_signal(tmp_path: Path) -> None:
@@ -782,3 +913,53 @@ def test_intent_rule_engine_requires_confirmation_for_ambiguous_open_case_materi
     assert inbound_event.processed_status == ProcessingStatus.PENDING
     assert refreshed_case is not None
     assert refreshed_case.received_materials_json == ["id_card"]
+
+
+def test_intent_rule_engine_blocks_silent_binding_when_multiple_open_cases_exist(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            IssuanceCase(
+                id="case-1",
+                source_session_id="wechat_desktop:testbot",
+                status=CaseStatus.PAYMENT_QR_SENT,
+                required_fields_ready=True,
+                received_materials_json=["id_card", "vehicle_license"],
+                missing_materials_json=[],
+            )
+        )
+        session.add(
+            IssuanceCase(
+                id="case-2",
+                source_session_id="wechat_desktop:testbot",
+                status=CaseStatus.COLLECTING_MATERIALS,
+                required_fields_ready=False,
+                received_materials_json=["id_card"],
+                missing_materials_json=["vehicle_license"],
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-multi-open-1",
+                session_id="wechat_desktop:testbot",
+                message_type="text",
+                text_preview="已经付款了，查一下",
+                fingerprint="fp-multi-open-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "text", "title": "已经付款了，查一下", "window_index": 0},
+            )
+        )
+        session.commit()
+
+        engine = IntentRuleEngine(session)
+        summary = engine.process_session(session_id="wechat_desktop:testbot", window_size=20)
+        intent_run = session.exec(select(IntentRun)).one()
+        inbound_event = session.get(InboundEvent, "evt-multi-open-1")
+
+    assert summary["status"] == "open_case_ambiguous"
+    assert summary["intent"] == IntentType.UNKNOWN.value
+    assert summary["fallback_preview"]["candidate_case_ids"] == ["case-2", "case-1"]
+    assert intent_run.execution_status == "open_case_ambiguous"
+    assert intent_run.case_id is None
+    assert inbound_event is not None
+    assert inbound_event.processed_status == ProcessingStatus.COMPLETED

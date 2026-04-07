@@ -8,7 +8,7 @@ from typing import Any
 from sqlmodel import Session
 
 from issuance_bot.domain.enums import CaseStatus, IntentType
-from issuance_bot.infra.db.models import InboundEvent, OcrResult
+from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
 from issuance_bot.infra.db.repositories import IntentRepository
 from issuance_bot.infra.settings import AppSettings
 from issuance_bot.services.candidate_window import CandidateWindow, CandidateWindowBuilder
@@ -27,6 +27,19 @@ OPEN_CASE_NEW_START_KEYWORDS = (
     "还有个车",
     "另一台",
     "另一个客户",
+)
+PAYMENT_CASE_STATUSES = {
+    CaseStatus.AWAITING_PAYMENT,
+    CaseStatus.PAYMENT_QR_SENT,
+    CaseStatus.AWAITING_POLICY_EMAIL,
+}
+PAYMENT_OCR_HINT_KEYWORDS = (
+    "微信支付",
+    "付款成功",
+    "收款方",
+    "交易单号",
+    "支付凭证",
+    "扫码支付",
 )
 
 
@@ -91,6 +104,7 @@ class IntentRuleEngine:
             self.db_session,
             keyword_signals=self.product_line_rules.issuance_keywords,
             document_signals=self.product_line_rules.document_signals,
+            payment_signals=self.product_line_rules.payment_keywords,
         )
         requirements_config = self.product_line_rules.case_requirements_config()
         self.case_requirements_builder = CaseRequirementsBuilder(config=requirements_config)
@@ -165,6 +179,41 @@ class IntentRuleEngine:
                 "fallback_preview": llm_failure["fallback_preview"],
             }
         customer_display_name = decision.customer_display_name or _extract_customer_name(ocr_results)
+        multi_open_case_route = "passthrough"
+        if window.has_multiple_open_cases:
+            multi_open_case_route = self._route_multiple_open_case_message(window=window)
+            if multi_open_case_route == "open_case_ambiguous":
+                fallback_preview = {
+                    "intent": decision.intent.value,
+                    "trigger_reason": decision.trigger_reason,
+                    "candidate_case_ids": [case.id for case in window.open_cases],
+                }
+                self.repository.create_intent_run(
+                    intent_run_id=intent_run_id,
+                    session_id=session_id,
+                    case_id=None,
+                    window_start=window_start,
+                    window_end=window_end,
+                    trigger_reason="open_case_ambiguous",
+                    result_intent=IntentType.UNKNOWN,
+                    execution_status="open_case_ambiguous",
+                    used_rule_fallback=False,
+                    confidence=decision.confidence,
+                    prompt_excerpt=prompt_excerpt,
+                    llm_error=None,
+                    fallback_preview_json=fallback_preview,
+                )
+                self.repository.mark_events_processed(event_ids=event_ids)
+                self.db_session.commit()
+                return {
+                    "status": "open_case_ambiguous",
+                    "session_id": session_id,
+                    "intent": IntentType.UNKNOWN.value,
+                    "trigger_reasons": window.trigger_reasons,
+                    "route": "open_case_ambiguous",
+                    "fallback_preview": fallback_preview,
+                }
+            open_case = None
         case_requirements = self.case_requirements_builder.build(
             events=window.events,
             ocr_results=ocr_results,
@@ -172,7 +221,9 @@ class IntentRuleEngine:
         )
         customer_display_name = customer_display_name or case_requirements.customer_display_name
         open_case_route = "passthrough"
-        if open_case is not None:
+        if multi_open_case_route == "create_new_case":
+            open_case_route = "create_new_case"
+        elif open_case is not None:
             open_case_route = self._route_open_case_message(
                 window=window,
                 decision=decision,
@@ -252,7 +303,7 @@ class IntentRuleEngine:
             case_id = created_case.id
         elif effective_intent == IntentType.SUPPLEMENTARY_MATERIAL and open_case is not None:
             amount_override_replan = (
-                case_requirements.accident_insurance_amount_source == "chat_explicit"
+                case_requirements.accident_insurance_amount_source in {"chat_explicit", "chat_total_quote_catalog"}
                 and int(case_requirements.accident_insurance_amount) != int(open_case.accident_insurance_amount)
             )
             self.repository.update_case(
@@ -278,6 +329,8 @@ class IntentRuleEngine:
                 extracted_fields_json=case_requirements.extracted_fields,
                 field_sources_json=case_requirements.field_sources,
             )
+            case_id = open_case.id
+        elif effective_intent in {IntentType.PAYMENT_RELATED, IntentType.STATUS_INQUIRY} and open_case is not None:
             case_id = open_case.id
 
         self.repository.create_intent_run(
@@ -314,9 +367,11 @@ class IntentRuleEngine:
         case_requirements: Any,
         open_case: Any,
     ) -> str:
+        if decision.intent == IntentType.PAYMENT_RELATED or window.has_payment_signal:
+            return "passthrough"
         merged_text = "\n".join(window.text_fragments)
         explicit_amount_update = (
-            case_requirements.accident_insurance_amount_source == "chat_explicit"
+            case_requirements.accident_insurance_amount_source in {"chat_explicit", "chat_total_quote_catalog"}
             and int(case_requirements.accident_insurance_amount) != int(open_case.accident_insurance_amount)
         )
         has_supplementary_keyword = any(
@@ -347,11 +402,18 @@ class IntentRuleEngine:
             return "confirmation_required"
         return "passthrough"
 
+    @staticmethod
+    def _route_multiple_open_case_message(*, window: CandidateWindow) -> str:
+        merged_text = "\n".join(window.text_fragments)
+        if any(keyword in merged_text for keyword in OPEN_CASE_NEW_START_KEYWORDS):
+            return "create_new_case"
+        return "open_case_ambiguous"
+
     def _evaluate_window(self, window: CandidateWindow) -> tuple[IntentDecision | None, dict[str, object] | None]:
         rule_decision = self._decide_intent(
             events=window.events,
             ocr_results=window.ocr_results,
-            has_open_case=window.has_open_case,
+            open_case=window.open_case,
         )
         if self.llm_evaluator is not None and window.should_use_llm:
             try:
@@ -385,11 +447,16 @@ class IntentRuleEngine:
         *,
         events: list[InboundEvent],
         ocr_results: list[OcrResult],
-        has_open_case: bool,
+        open_case: IssuanceCase | None,
     ) -> IntentDecision:
         texts = _collect_texts(events)
         merged_text = "\n".join(texts)
-        explicit_amount = extract_explicit_accident_amount_from_texts(texts)
+        explicit_amount = extract_explicit_accident_amount_from_texts(
+            texts,
+            premium_catalog=self.product_line_rules.premium_catalog,
+            premium_catalog_path=self.product_line_rules.premium_catalog_path,
+        )
+        has_open_case = open_case is not None
         has_issuance_keyword = any(keyword in merged_text for keyword in self.product_line_rules.issuance_keywords)
         has_supplementary_keyword = any(
             keyword in merged_text for keyword in self.product_line_rules.supplementary_keywords
@@ -398,6 +465,27 @@ class IntentRuleEngine:
         has_doc_signal = any(
             (result.doc_type or "").lower() in self.product_line_rules.document_signals for result in ocr_results
         )
+        has_payment_text_signal = any(keyword in merged_text for keyword in self.product_line_rules.payment_keywords)
+        has_payment_ocr_signal = self._has_payment_ocr_signal(ocr_results)
+        has_payment_media_hint = (
+            has_open_case
+            and open_case is not None
+            and has_media_message
+            and open_case.status in PAYMENT_CASE_STATUSES
+        )
+
+        if has_open_case and (has_payment_text_signal or has_payment_ocr_signal or has_payment_media_hint):
+            return IntentDecision(
+                intent=IntentType.PAYMENT_RELATED,
+                confidence=0.93 if (has_payment_text_signal or has_payment_ocr_signal) else 0.8,
+                trigger_reason="rule_engine:open_case_payment_signal",
+            )
+        if has_payment_text_signal or has_payment_ocr_signal:
+            return IntentDecision(
+                intent=IntentType.PAYMENT_RELATED,
+                confidence=0.82,
+                trigger_reason="rule_engine:payment_signal",
+            )
 
         if has_open_case and explicit_amount is not None:
             return IntentDecision(
@@ -422,6 +510,34 @@ class IntentRuleEngine:
             confidence=0.8,
             trigger_reason="rule_engine:no_issuance_signal",
         )
+
+    @staticmethod
+    def _iter_text_values(value: Any) -> list[str]:
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, dict):
+            texts: list[str] = []
+            for nested_value in value.values():
+                texts.extend(IntentRuleEngine._iter_text_values(nested_value))
+            return texts
+        if isinstance(value, list):
+            texts = []
+            for nested_value in value:
+                texts.extend(IntentRuleEngine._iter_text_values(nested_value))
+            return texts
+        return []
+
+    def _has_payment_ocr_signal(self, ocr_results: list[OcrResult]) -> bool:
+        keywords = set(self.product_line_rules.payment_keywords) | set(PAYMENT_OCR_HINT_KEYWORDS)
+        for result in ocr_results:
+            fields = result.fields_json or {}
+            for text in self._iter_text_values(fields):
+                normalized = str(text).strip()
+                if not normalized:
+                    continue
+                if any(keyword in normalized for keyword in keywords):
+                    return True
+        return False
 
     @staticmethod
     def _resolve_case_status(

@@ -5,8 +5,8 @@ from pathlib import Path
 
 from sqlmodel import Session
 
-from issuance_bot.domain.enums import OcrStatus, ProcessingStatus
-from issuance_bot.infra.db.models import ChatSession, InboundEvent, MediaAsset, OcrResult
+from issuance_bot.domain.enums import CaseStatus, OcrStatus, ProcessingStatus
+from issuance_bot.infra.db.models import ChatSession, InboundEvent, IssuanceCase, MediaAsset, OcrResult
 from issuance_bot.infra.db.session import create_engine_for_settings, init_db
 from issuance_bot.infra.settings import AppSettings
 from issuance_bot.services.candidate_window import CandidateWindowBuilder
@@ -159,3 +159,71 @@ def test_candidate_window_marks_image_only_pending_media_as_waiting_for_ocr(tmp_
     assert window.has_pending_ocr_media is True
     assert window.should_defer_until_ocr is True
     assert "awaiting_ocr" in window.trigger_reasons
+
+
+def test_candidate_window_marks_payment_signal_for_llm_routing(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            InboundEvent(
+                id="evt-pay-text-1",
+                session_id="wechat_desktop:testbot",
+                message_type="text",
+                text_preview="已支付，麻烦查保单",
+                fingerprint="fp-pay-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "text", "title": "已支付，麻烦查保单", "window_index": 0},
+            )
+        )
+        session.commit()
+
+        window = CandidateWindowBuilder(session).build_for_session(
+            session_id="wechat_desktop:testbot",
+            window_size=20,
+        )
+
+    assert window is not None
+    assert window.has_payment_signal is True
+    assert "payment_signal" in window.trigger_reasons
+    assert window.should_use_llm is True
+
+
+def test_candidate_window_flags_multiple_open_cases(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            IssuanceCase(
+                id="case-1",
+                source_session_id="wechat_desktop:testbot",
+                status=CaseStatus.COLLECTING_MATERIALS,
+            )
+        )
+        session.add(
+            IssuanceCase(
+                id="case-2",
+                source_session_id="wechat_desktop:testbot",
+                status=CaseStatus.AWAITING_PAYMENT,
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-text-1",
+                session_id="wechat_desktop:testbot",
+                message_type="text",
+                text_preview="已经付款了",
+                fingerprint="fp-multi-open-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "text", "title": "已经付款了", "window_index": 0},
+            )
+        )
+        session.commit()
+
+        window = CandidateWindowBuilder(session).build_for_session(
+            session_id="wechat_desktop:testbot",
+            window_size=20,
+        )
+
+    assert window is not None
+    assert window.open_case_count == 2
+    assert window.has_multiple_open_cases is True
+    assert "multiple_open_cases" in window.trigger_reasons

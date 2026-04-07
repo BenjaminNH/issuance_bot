@@ -1,0 +1,41 @@
+{
+  "version": "2026-04-07",
+  "entries": [
+    {
+      "total_amount": 356,
+      "compulsory_amount": 156,
+      "accident_amount": 200,
+      "tax_amount": 0
+    },
+    {
+      "total_amount": 456,
+      "compulsory_amount": 156,
+      "accident_amount": 300,
+      "tax_amount": 0
+    },
+    {
+      "total_amount": 304,
+      "compulsory_amount": 104,
+      "accident_amount": 200,
+      "tax_amount": 0
+    },
+    {
+      "total_amount": 404,
+      "compulsory_amount": 104,
+      "accident_amount": 300,
+      "tax_amount": 0
+    },
+    {
+      "total_amount": 492,
+      "compulsory_amount": 156,
+      "accident_amount": 300,
+      "tax_amount": 36
+    },
+    {
+      "total_amount": 456,
+      "compulsory_amount": 156,
+      "accident_amount": 300,
+      "tax_formula": "3*(12-dd+1)"
+    }
+  ]
+}

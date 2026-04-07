@@ -78,6 +78,10 @@ class IntentRepository:
         return mapping
 
     def find_open_case_for_session(self, *, session_id: str) -> IssuanceCase | None:
+        cases = self.list_open_cases_for_session(session_id=session_id)
+        return cases[0] if cases else None
+
+    def list_open_cases_for_session(self, *, session_id: str) -> list[IssuanceCase]:
         statement = (
             select(IssuanceCase)
             .where(
@@ -86,7 +90,7 @@ class IntentRepository:
             )
             .order_by(IssuanceCase.updated_at.desc(), IssuanceCase.id.desc())
         )
-        return self.db_session.exec(statement).first()
+        return list(self.db_session.exec(statement))
 
     def create_case(
         self,

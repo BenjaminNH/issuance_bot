@@ -323,3 +323,34 @@ def test_case_requirements_motorcycle_class_infers_from_vehicle_model_when_expli
     assert summary.vehicle_profile["license_category_code"] == "M22"
     assert summary.vehicle_profile["license_category_display"] == "轻便二轮摩托车"
     assert summary.vehicle_profile["vehicle_class_source"] == "inferred_vehicle_model"
+
+
+def test_case_requirements_resolves_total_quote_from_catalog() -> None:
+    builder = CaseRequirementsBuilder()
+
+    summary = builder.build(
+        events=[_event("evt-1", "出456，电话13812345678")],
+        ocr_results=[],
+    )
+
+    assert summary.accident_insurance_amount == 300
+    assert summary.accident_insurance_amount_source == "chat_total_quote_catalog"
+    assert summary.extracted_fields["premium_expression"]["expression_type"] == "total_quote"
+
+
+def test_case_requirements_extracts_party_hints_for_future_multi_party_extension() -> None:
+    builder = CaseRequirementsBuilder()
+
+    summary = builder.build(
+        events=[
+            _event("evt-1", "保险出张三"),
+            _event("evt-2", "车主李四"),
+            _event("evt-3", "被保险人王五"),
+        ],
+        ocr_results=[],
+    )
+
+    mentions = summary.extracted_fields["party_hints"]["mentions"]
+    assert {"role": "insured_person", "name": "张三", "source": "chat_text", "text": "保险出张三"} in mentions
+    assert {"role": "vehicle_owner", "name": "李四", "source": "chat_text", "text": "车主李四"} in mentions
+    assert {"role": "insured_person", "name": "王五", "source": "chat_text", "text": "被保险人王五"} in mentions

@@ -16,6 +16,9 @@ def test_build_product_line_ruleset_for_motorcycle_uses_expected_defaults() -> N
     assert "driver_license" in ruleset.document_signals
     assert "vehicle_certificate" in ruleset.document_signals
     assert "合格证" in ruleset.issuance_keywords
+    assert "已支付" in ruleset.payment_keywords
+    assert ruleset.premium_catalog is not None
+    assert isinstance(ruleset.premium_catalog.get("entries"), list)
     assert ruleset.required_material_specs[1]["operator"] == "one_of"
 
 
