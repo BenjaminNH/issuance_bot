@@ -59,6 +59,23 @@ BPIC_MOTORCYCLE_TEST_DEFAULTS = {
     "policy_city": "郴州市",
     "policy_county": "北湖区",
 }
+BPIC_VEHICLE_IDENTITY_FIELD_CONFIG = {
+    "vin": {
+        "label": "车架号",
+        "selector": "input[ng-model='proposal.insuredObject.policyCar.VIN']",
+        "required": True,
+    },
+    "engine_number": {
+        "label": "发动机号",
+        "selector": "input[ng-model='proposal.insuredObject.policyCar.engine']",
+        "required": True,
+    },
+    "plate_number": {
+        "label": "号牌号码",
+        "selector": "#inputPlateNo",
+        "required": False,
+    },
+}
 
 
 def _normalized_text(value: str | None) -> str:
@@ -78,6 +95,27 @@ def _to_positive_int(value: Any, *, default: int | None = None) -> int | None:
     if resolved <= 0:
         return default
     return resolved
+
+
+def _normalize_bpic_vehicle_identity_value(field_name: str, value: str | None) -> str:
+    normalized = str(value or "").strip().upper()
+    if not normalized:
+        return ""
+    normalized = (
+        normalized.replace("\u00a0", "")
+        .replace("\u3000", "")
+        .replace(" ", "")
+        .replace("-", "")
+        .replace("－", "")
+        .replace("_", "")
+        .replace("/", "")
+        .replace("\\", "")
+        .replace("·", "")
+        .replace(".", "")
+    )
+    if field_name == "plate_number":
+        normalized = normalized.replace("•", "").replace("•", "")
+    return normalized
 
 
 def _load_bpic_accident_product_catalog(path: Path, *, fallback_default_amount: int) -> dict[str, Any]:
@@ -2403,6 +2441,7 @@ def _attempt_bpic_premium_calculation(
     *,
     dialogs: list[dict[str, Any]],
     dialog_start_index: int,
+    vehicle_identity_baseline: dict[str, Any] | None = None,
     timeout_ms: int = 8000,
 ) -> dict[str, Any]:
     calculate_selector = "button[ng-click='calculate();queryQuoteList()']"
@@ -2410,6 +2449,10 @@ def _attempt_bpic_premium_calculation(
     warnings = _collect_visible_warning_lines(page)
     modal_state = _capture_bpic_submit_modal_state(page)
     page_text_sample = _page_text_sample(page, limit=1000)
+    vehicle_identity_validation = _validate_bpic_vehicle_identity_before_calculation(
+        page,
+        vehicle_identity_baseline=vehicle_identity_baseline,
+    )
 
     if bool(before_state.get("calculate_disabled")) or bool(before_state.get("calculate_overlay_visible")):
         return {
@@ -2421,8 +2464,27 @@ def _attempt_bpic_premium_calculation(
             "warnings": warnings,
             "modal_state": modal_state,
             "page_text_sample": page_text_sample,
+            "vehicle_identity_validation": vehicle_identity_validation,
             "feedback": {
                 "outcome": "not_ready",
+                "warnings": warnings,
+                "modal_state": modal_state,
+                "page_text_sample": page_text_sample,
+            },
+        }
+    if bool(vehicle_identity_validation.get("blocked")):
+        return {
+            "attempted": False,
+            "clicked": False,
+            "reason": "vehicle_identity_validation_failed",
+            "before_state": before_state,
+            "after_state": before_state,
+            "warnings": warnings,
+            "modal_state": modal_state,
+            "page_text_sample": page_text_sample,
+            "vehicle_identity_validation": vehicle_identity_validation,
+            "feedback": {
+                "outcome": "vehicle_identity_validation_failed",
                 "warnings": warnings,
                 "modal_state": modal_state,
                 "page_text_sample": page_text_sample,
@@ -2441,6 +2503,7 @@ def _attempt_bpic_premium_calculation(
             "warnings": warnings,
             "modal_state": modal_state,
             "page_text_sample": page_text_sample,
+            "vehicle_identity_validation": vehicle_identity_validation,
             "error": str(exc),
         }
 
@@ -2484,6 +2547,7 @@ def _attempt_bpic_premium_calculation(
         "warnings": feedback.get("warnings") or [],
         "modal_state": feedback.get("modal_state") or {},
         "page_text_sample": feedback.get("page_text_sample") or "",
+        "vehicle_identity_validation": vehicle_identity_validation,
         "feedback": feedback,
     }
 
@@ -2688,15 +2752,26 @@ def _attempt_bpic_underwriting_submission(
     try:
         page.locator(submit_selector).first.click()
     except PlaywrightError as exc:
+        feedback = _capture_bpic_submission_feedback(
+            page,
+            dialogs=dialogs,
+            dialog_start_index=dialog_start_index,
+        )
+        feedback_outcome = str(feedback.get("outcome") or "").strip()
         return {
-            "attempted": True,
+            "attempted": feedback_outcome not in {"order_hint", "validation_feedback"},
             "clicked": False,
-            "reason": "submit_click_failed",
+            "reason": (
+                "submit_blocked_by_modal_feedback"
+                if feedback_outcome in {"order_hint", "validation_feedback"}
+                else "submit_click_failed"
+            ),
             "before_state": before_state,
             "after_state": before_state,
             "before_premium_breakdown": before_premium_breakdown,
             "after_premium_breakdown": before_premium_breakdown,
             "error": str(exc),
+            "feedback": feedback,
         }
 
     wait_rounds = max(1, int(timeout_ms / 1000))
@@ -3444,6 +3519,154 @@ def _normalize_motorcycle_vehicle_profile(
     )
     normalized.update(motorcycle_classification)
     return normalized
+
+
+def _motorcycle_vehicle_fields_need_jingyou_fill(key_fields: dict[str, Any] | None) -> bool:
+    fields = dict(key_fields or {})
+    required_field_names = (
+        "vehicle_unladen_mass",
+        "approved_passengers_capacity",
+        "approved_load",
+        "displacement",
+        "power",
+    )
+    return any(not str(fields.get(field_name) or "").strip() for field_name in required_field_names)
+
+
+def _build_bpic_vehicle_identity_baseline(vehicle_profile: dict[str, Any] | None) -> dict[str, Any]:
+    profile = dict(vehicle_profile or {})
+    registration_state = str(profile.get("registration_state") or "").strip() or "registered"
+    baseline_fields: dict[str, str] = {
+        "vin": str(profile.get("vin") or "").strip(),
+        "engine_number": str(profile.get("engine_number") or "").strip(),
+    }
+    plate_number = str(profile.get("plate_number") or "").strip()
+    if registration_state != "unregistered" and plate_number:
+        baseline_fields["plate_number"] = plate_number
+
+    return {
+        "registration_state": registration_state,
+        "source": "vehicle_profile_or_ocr",
+        "fields": baseline_fields,
+    }
+
+
+def _capture_bpic_vehicle_identity_fields(page: Page) -> dict[str, str]:
+    captured: dict[str, str] = {}
+    for field_name, config in BPIC_VEHICLE_IDENTITY_FIELD_CONFIG.items():
+        captured[field_name] = str(_locator_input_value(page, str(config["selector"])) or "").strip()
+    return captured
+
+
+def _validate_bpic_vehicle_identity_before_calculation(
+    page: Page,
+    *,
+    vehicle_identity_baseline: dict[str, Any] | None,
+) -> dict[str, Any]:
+    baseline = dict(vehicle_identity_baseline or {})
+    baseline_fields = baseline.get("fields")
+    normalized_baseline_fields = (
+        {key: str(value or "").strip() for key, value in baseline_fields.items()}
+        if isinstance(baseline_fields, dict)
+        else {}
+    )
+    if not normalized_baseline_fields:
+        return {
+            "attempted": False,
+            "validated": False,
+            "blocked": False,
+            "reason": "baseline_unavailable",
+            "baseline": baseline,
+            "site_fields_before": {},
+            "site_fields_after": {},
+            "fields": {},
+            "mismatch_fields_before": [],
+            "corrected_fields": [],
+            "blocked_fields": [],
+            "skipped_fields": [],
+        }
+
+    site_fields_before = _capture_bpic_vehicle_identity_fields(page)
+    fields_result: dict[str, Any] = {}
+    mismatch_fields_before: list[str] = []
+    corrected_fields: list[str] = []
+    blocked_fields: list[str] = []
+    skipped_fields: list[str] = []
+    overwrite_attempted = False
+
+    for field_name, raw_baseline_value in normalized_baseline_fields.items():
+        config = BPIC_VEHICLE_IDENTITY_FIELD_CONFIG.get(field_name)
+        if not isinstance(config, dict):
+            skipped_fields.append(field_name)
+            continue
+        baseline_value = str(raw_baseline_value or "").strip()
+        if not baseline_value:
+            skipped_fields.append(field_name)
+            continue
+        site_value_before = str(site_fields_before.get(field_name) or "").strip()
+        normalized_baseline = _normalize_bpic_vehicle_identity_value(field_name, baseline_value)
+        normalized_before = _normalize_bpic_vehicle_identity_value(field_name, site_value_before)
+        before_match = bool(normalized_baseline) and normalized_baseline == normalized_before
+        field_result = {
+            "label": str(config["label"]),
+            "required": bool(config.get("required")),
+            "baseline_value": baseline_value,
+            "site_value_before": site_value_before,
+            "normalized_baseline": normalized_baseline,
+            "normalized_before": normalized_before,
+            "before_match": before_match,
+            "overwrite_attempted": False,
+            "overwrite_applied": False,
+        }
+        if not before_match:
+            mismatch_fields_before.append(field_name)
+            overwrite_attempted = True
+            field_result["overwrite_attempted"] = True
+            field_result["overwrite_applied"] = _set_input_value(page, str(config["selector"]), baseline_value)
+        fields_result[field_name] = field_result
+
+    site_fields_after = (
+        _capture_bpic_vehicle_identity_fields(page) if overwrite_attempted else dict(site_fields_before)
+    )
+
+    for field_name, field_result in fields_result.items():
+        site_value_after = str(site_fields_after.get(field_name) or "").strip()
+        normalized_after = _normalize_bpic_vehicle_identity_value(field_name, site_value_after)
+        after_match = bool(field_result["normalized_baseline"]) and field_result["normalized_baseline"] == normalized_after
+        field_result["site_value_after"] = site_value_after
+        field_result["normalized_after"] = normalized_after
+        field_result["after_match"] = after_match
+        if field_result["before_match"]:
+            field_result["final_status"] = "matched"
+        elif after_match:
+            field_result["final_status"] = "corrected"
+            corrected_fields.append(field_name)
+        else:
+            field_result["final_status"] = "mismatch"
+            if field_result["required"]:
+                blocked_fields.append(field_name)
+
+    if blocked_fields:
+        reason = "critical_field_mismatch_after_overwrite"
+    elif mismatch_fields_before:
+        reason = "auto_corrected"
+    else:
+        reason = "matched_without_changes"
+
+    return {
+        "attempted": True,
+        "validated": True,
+        "blocked": bool(blocked_fields),
+        "reason": reason,
+        "baseline": baseline,
+        "site_fields_before": site_fields_before,
+        "site_fields_after": site_fields_after,
+        "fields": fields_result,
+        "mismatch_fields_before": mismatch_fields_before,
+        "corrected_fields": corrected_fields,
+        "blocked_fields": blocked_fields,
+        "skipped_fields": skipped_fields,
+    }
 
 
 def _missing_bpic_motorcycle_materials(received_materials: list[str] | None) -> list[str]:
@@ -5545,6 +5768,7 @@ class BpicMotorAdapter:
         underwriting_submission: dict[str, Any] | None = None
         payment_qr_result: dict[str, Any] | None = None
         normalized_vehicle_profile: dict[str, Any] = {}
+        vehicle_identity_baseline: dict[str, Any] = {}
         resolved_mobile: str | None = None
         resolved_policy_email: str | None = None
         resolved_postal_code = str(postal_code or "").strip() or BPIC_MOTORCYCLE_TEST_DEFAULTS["postal_code"]
@@ -5636,13 +5860,48 @@ class BpicMotorAdapter:
                         assert vehicle_path is not None
                         page.locator("#OCRVehicle").set_input_files(str(vehicle_path))
                         page.wait_for_timeout(8000)
-                        stages.append(
-                            self._capture_motorcycle_draft_stage(
-                                page,
-                                output_dir=output_dir,
-                                stage_name="after_vehicle_upload",
-                            )
+                        vehicle_upload_stage = self._capture_motorcycle_draft_stage(
+                            page,
+                            output_dir=output_dir,
+                            stage_name="after_vehicle_upload",
                         )
+                        stages.append(vehicle_upload_stage)
+                        vehicle_upload_fields = (
+                            vehicle_upload_stage.get("key_fields")
+                            if isinstance(vehicle_upload_stage, dict)
+                            else {}
+                        )
+                        if not isinstance(vehicle_upload_fields, dict):
+                            vehicle_upload_fields = {}
+                        if _motorcycle_vehicle_fields_need_jingyou_fill(vehicle_upload_fields):
+                            jingyou_vehicle_model = str(
+                                vehicle_upload_fields.get("vehicle_model")
+                                or (vehicle_profile or {}).get("vehicle_model")
+                                or ""
+                            ).strip()
+                            if jingyou_vehicle_model:
+                                jingyou_result = _apply_bpic_jingyou_vehicle_model(
+                                    page,
+                                    vehicle_model=jingyou_vehicle_model,
+                                    output_dir=output_dir,
+                                    stage_name="after_vehicle_upload",
+                                )
+                                steps.append(
+                                    {
+                                        "action": "jingyou_vehicle_model",
+                                        "vehicle_model": jingyou_vehicle_model,
+                                        "result": jingyou_result,
+                                        "reason": "fill_missing_vehicle_runtime_fields",
+                                    }
+                                )
+                                if jingyou_result.get("ok"):
+                                    stages.append(
+                                        self._capture_motorcycle_draft_stage(
+                                            page,
+                                            output_dir=output_dir,
+                                            stage_name="after_vehicle_jingyou_fill",
+                                        )
+                                    )
                     else:
                         manual_vehicle_profile = _normalize_motorcycle_vehicle_profile(
                             vehicle_doc_type="vehicle_certificate",
@@ -6125,10 +6384,12 @@ class BpicMotorAdapter:
                             )
 
                     stages.append(self._capture_motorcycle_draft_stage(page, output_dir=output_dir, stage_name="draft_ready"))
+                    vehicle_identity_baseline = _build_bpic_vehicle_identity_baseline(normalized_vehicle_profile)
                     premium_calculation = _attempt_bpic_premium_calculation(
                         page,
                         dialogs=dialogs,
                         dialog_start_index=len(dialogs),
+                        vehicle_identity_baseline=vehicle_identity_baseline,
                     )
                     steps.append(
                         {
@@ -6143,7 +6404,10 @@ class BpicMotorAdapter:
                             stage_name="after_premium_calculation_attempt",
                         )
                     )
-                    if submit_underwriting:
+                    calculation_blocked = (
+                        str(premium_calculation.get("reason") or "").strip() == "vehicle_identity_validation_failed"
+                    )
+                    if submit_underwriting and not calculation_blocked:
                         underwriting_submission = _attempt_bpic_underwriting_submission(
                             page,
                             dialogs=dialogs,
@@ -6195,6 +6459,14 @@ class BpicMotorAdapter:
                                 }
                             )
                         wait_for_manual_close = not headless
+                    elif submit_underwriting and calculation_blocked:
+                        steps.append(
+                            {
+                                "action": "submit_underwriting",
+                                "skipped": True,
+                                "reason": "vehicle_identity_validation_failed",
+                            }
+                        )
                     if wait_for_manual_close:
                         _wait_for_visible_draft_confirmation()
                     context.close()
@@ -6350,6 +6622,22 @@ class BpicMotorAdapter:
                     "energy_type": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.simpleStadarCar.energyTypes']"),
                     "license_category": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.licenseCategory']"),
                     "max_design_speed": _locator_input_value(page, "input[ng-model='proposal.insuredObject.policyCar.maxDesignSpeed']"),
+                    "approved_passengers_capacity": _locator_input_value(
+                        page,
+                        "input[ng-model='proposal.insuredObject.simpleStadarCar.approvedPassengersCapacity']",
+                    ),
+                    "approved_load": _locator_input_value(
+                        page,
+                        "input[ng-model='proposal.insuredObject.simpleStadarCar.approvedLoad']",
+                    ),
+                    "displacement": _locator_input_value(
+                        page,
+                        "input[ng-model='proposal.insuredObject.simpleStadarCar.displacement']",
+                    ),
+                    "power": _locator_input_value(
+                        page,
+                        "input[ng-model='proposal.insuredObject.simpleStadarCar.power']",
+                    ),
                     "country_nature": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.countryNature']"),
                     "vehicle_color": _locator_selected_text(page, "select[ng-model='proposal.insuredObject.policyCar.colorCode']"),
                     "tax_payer_name": _locator_input_value(page, "input[ng-model='CI.tax.taxPayerName']"),

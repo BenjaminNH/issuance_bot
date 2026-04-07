@@ -28,6 +28,7 @@ from issuance_bot.adapters.carrier.bpic_motor.adapter import (
     _load_bpic_accident_product_catalog,
     _login_page_state,
     _matches_bpic_lookup_text,
+    _motorcycle_vehicle_fields_need_jingyou_fill,
     _normalize_motorcycle_vehicle_profile,
     _parse_bpic_lookup_value,
     _resolve_bpic_accident_package,
@@ -183,6 +184,28 @@ def test_normalize_motorcycle_vehicle_profile_prefers_jingyou_page_category_over
     assert normalized["license_category_code"] == "M22"
     assert normalized["plate_color_label"] == "蓝"
     assert normalized["plate_type_label"] == "08-轻便摩托车号牌"
+
+
+def test_motorcycle_vehicle_fields_need_jingyou_fill_detects_missing_runtime_fields() -> None:
+    assert _motorcycle_vehicle_fields_need_jingyou_fill(
+        {
+            "vehicle_unladen_mass": "",
+            "approved_passengers_capacity": "2",
+            "approved_load": "0",
+            "displacement": "0.125",
+            "power": "6.6",
+        }
+    )
+
+    assert not _motorcycle_vehicle_fields_need_jingyou_fill(
+        {
+            "vehicle_unladen_mass": "103",
+            "approved_passengers_capacity": "2",
+            "approved_load": "0",
+            "displacement": "0.125",
+            "power": "6.6",
+        }
+    )
 
 
 def test_bpic_motor_adapter_submit_underwriting_returns_not_implemented_after_readiness() -> None:
@@ -1469,6 +1492,46 @@ def test_attempt_bpic_underwriting_submission_skips_when_button_disabled(monkeyp
     assert result["attempted"] is False
     assert result["clicked"] is False
     assert result["reason"] == "submit_not_ready"
+
+
+def test_attempt_bpic_underwriting_submission_surfaces_modal_feedback_when_click_blocked(monkeypatch) -> None:
+    class _Button:
+        def click(self) -> None:
+            raise PlaywrightError("modal intercepts pointer events")
+
+    class _Locator:
+        @property
+        def first(self) -> _Button:
+            return _Button()
+
+    class _Page:
+        def locator(self, selector: str) -> _Locator:
+            assert selector == "button[ng-click='submit()']"
+            return _Locator()
+
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_calculation_state",
+        lambda page: {"submit_disabled": False, "submit_overlay_visible": True, "is_calculate": False},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_premium_breakdown",
+        lambda page: {"总金额": "316"},
+    )
+    monkeypatch.setattr(
+        "issuance_bot.adapters.carrier.bpic_motor.adapter._capture_bpic_submission_feedback",
+        lambda page, dialogs, dialog_start_index: {
+            "outcome": "order_hint",
+            "order_no": "O431003302026015679",
+            "proposal_numbers": {},
+        },
+    )
+
+    result = _attempt_bpic_underwriting_submission(_Page(), dialogs=[], dialog_start_index=0, timeout_ms=1000)
+
+    assert result["attempted"] is False
+    assert result["clicked"] is False
+    assert result["reason"] == "submit_blocked_by_modal_feedback"
+    assert result["feedback"]["outcome"] == "order_hint"
 
 
 def test_click_first_visible_button_exact_match_ignores_partial_menu_text() -> None:
