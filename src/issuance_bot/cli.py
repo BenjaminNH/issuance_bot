@@ -20,10 +20,20 @@ from issuance_bot.app.workers.pipeline_worker import PipelineWorker
 from issuance_bot.app.workers.underwriting_worker import UnderwritingWorker, build_carrier_adapters
 from issuance_bot.app.workers.wechat_outbound_worker import WeChatOutboundWorker
 from issuance_bot.infra.db.session import session_scope
-from issuance_bot.services.intent_eval import IntentEvalDatasetExporter, IntentEvalRunner
 
 
 logger = logging.getLogger(__name__)
+
+
+def _load_intent_eval_tools() -> tuple[type, type]:
+    try:
+        from issuance_bot.services.intent_eval import IntentEvalDatasetExporter, IntentEvalRunner
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "intent evaluation tools are not available in this build; "
+            "the 'issuance_bot.services.intent_eval' module is missing"
+        ) from exc
+    return IntentEvalDatasetExporter, IntentEvalRunner
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1157,6 +1167,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "intent-eval-export":
         context = build_app_context(env_file=env_file)
         context.initialize_storage()
+        IntentEvalDatasetExporter, _ = _load_intent_eval_tools()
         try:
             start_time = datetime.fromisoformat(str(args.start_time))
             end_time = datetime.fromisoformat(str(args.end_time))
@@ -1181,6 +1192,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "intent-eval-run":
         context = build_app_context(env_file=env_file)
         context.initialize_storage()
+        _, IntentEvalRunner = _load_intent_eval_tools()
         dataset_path: Path
         if args.dataset_path:
             dataset_path = Path(str(args.dataset_path)).resolve()
