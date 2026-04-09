@@ -307,6 +307,23 @@ class _FakePyAutoGui:
         self.clicks.append((x, y))
 
 
+class _FakeMessageItem:
+    def __init__(self, title: str) -> None:
+        self._title = title
+
+    def window_text(self) -> str:
+        return self._title
+
+
+class _ScrollableMessageList:
+    def __init__(self, batches: list[list[str]], *, position: int) -> None:
+        self.batches = batches
+        self.position = position
+
+    def children(self) -> list[_FakeMessageItem]:
+        return [_FakeMessageItem(title) for title in self.batches[self.position]]
+
+
 def test_set_file_clipboard_writes_cfhdrop_payload(tmp_path: Path) -> None:
     fake_clipboard = _FakeClipboard()
     adapter = WeChatDesktopAdapter(
@@ -359,3 +376,119 @@ def test_send_file_uses_window_paste_then_clicks_send_button(tmp_path: Path) -> 
     assert window.focused is True
     assert window.typed_keys == ["^v"]
     assert fake_pyautogui.clicks == [(50, 12)]
+
+
+def test_get_messages_scrolls_for_older_unread_messages_when_visible_items_are_insufficient() -> None:
+    adapter = WeChatDesktopAdapter(
+        dependency_loader=lambda _: None,
+        window_enumerator=lambda: [],
+    )
+    message_list = _ScrollableMessageList(
+        [
+            ["1", "2", "3", "4", "5", "6"],
+            ["3", "4", "5", "6", "7", "8"],
+        ],
+        position=1,
+    )
+    scroll_calls: list[tuple[str, int]] = []
+
+    adapter._get_wechat_window = lambda: {"window": object()}  # type: ignore[method-assign]
+    adapter._find_message_list = lambda _: message_list  # type: ignore[method-assign]
+
+    def _fake_scroll_message_list(direction: str = "up", steps: int = 3) -> dict[str, object]:
+        scroll_calls.append((direction, steps))
+        if direction == "up":
+            message_list.position = max(0, message_list.position - 1)
+        else:
+            message_list.position = min(len(message_list.batches) - 1, message_list.position + 1)
+        return {"success": True}
+
+    adapter.scroll_message_list = _fake_scroll_message_list  # type: ignore[method-assign]
+
+    result = adapter.get_messages(last_n=8)
+
+    assert result["success"] is True
+    assert [message["title"] for message in result["messages"]] == ["1", "2", "3", "4", "5", "6", "7", "8"]
+    assert scroll_calls == [("up", adapter.MESSAGE_READ_SCROLL_STEPS), ("down", adapter.MESSAGE_READ_SCROLL_STEPS)]
+
+
+def test_get_messages_does_not_stop_after_a_single_no_growth_scroll_round() -> None:
+    adapter = WeChatDesktopAdapter(
+        dependency_loader=lambda _: None,
+        window_enumerator=lambda: [],
+    )
+    message_list = _ScrollableMessageList(
+        [
+            ["1", "2", "3", "4"],
+            ["2", "3", "4"],
+            ["2", "3", "4"],
+        ],
+        position=2,
+    )
+    scroll_calls: list[tuple[str, int]] = []
+
+    adapter._get_wechat_window = lambda: {"window": object()}  # type: ignore[method-assign]
+    adapter._find_message_list = lambda _: message_list  # type: ignore[method-assign]
+
+    def _fake_scroll_message_list(direction: str = "up", steps: int = 3) -> dict[str, object]:
+        scroll_calls.append((direction, steps))
+        if direction == "up":
+            message_list.position = max(0, message_list.position - 1)
+        else:
+            message_list.position = min(len(message_list.batches) - 1, message_list.position + 1)
+        return {"success": True}
+
+    adapter.scroll_message_list = _fake_scroll_message_list  # type: ignore[method-assign]
+
+    result = adapter.get_messages(last_n=4)
+
+    assert result["success"] is True
+    assert [message["title"] for message in result["messages"]] == ["1", "2", "3", "4"]
+    assert scroll_calls == [
+        ("up", adapter.MESSAGE_READ_SCROLL_STEPS),
+        ("up", adapter.MESSAGE_READ_SCROLL_STEPS),
+        ("down", adapter.MESSAGE_READ_SCROLL_STEPS * 2),
+    ]
+
+
+def test_get_messages_restores_to_initial_bottom_window_when_equal_scroll_down_is_not_enough() -> None:
+    adapter = WeChatDesktopAdapter(
+        dependency_loader=lambda _: None,
+        window_enumerator=lambda: [],
+    )
+    message_list = _ScrollableMessageList(
+        [
+            ["1", "2", "3"],
+            ["2", "3"],
+        ],
+        position=1,
+    )
+    scroll_calls: list[tuple[str, int]] = []
+    delayed_down_restore = {"pending": True}
+
+    adapter._get_wechat_window = lambda: {"window": object()}  # type: ignore[method-assign]
+    adapter._find_message_list = lambda _: message_list  # type: ignore[method-assign]
+
+    def _fake_scroll_message_list(direction: str = "up", steps: int = 3) -> dict[str, object]:
+        scroll_calls.append((direction, steps))
+        if direction == "up":
+            message_list.position = max(0, message_list.position - 1)
+        else:
+            if delayed_down_restore["pending"]:
+                delayed_down_restore["pending"] = False
+            else:
+                message_list.position = min(len(message_list.batches) - 1, message_list.position + 1)
+        return {"success": True}
+
+    adapter.scroll_message_list = _fake_scroll_message_list  # type: ignore[method-assign]
+
+    result = adapter.get_messages(last_n=3)
+
+    assert result["success"] is True
+    assert [message["title"] for message in result["messages"]] == ["1", "2", "3"]
+    assert message_list.position == 1
+    assert scroll_calls == [
+        ("up", adapter.MESSAGE_READ_SCROLL_STEPS),
+        ("down", adapter.MESSAGE_READ_SCROLL_STEPS),
+        ("down", adapter.MESSAGE_READ_SCROLL_STEPS),
+    ]

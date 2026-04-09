@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from issuance_bot.domain.enums import MessageType
+from issuance_bot.services.channel_listener import compute_new_messages
 
 
 class WeChatDesktopAdapter:
@@ -24,6 +25,11 @@ class WeChatDesktopAdapter:
     CURRENT_CHAT_NAME_LABEL_ID = "current_chat_name_label"
     SESSION_ITEM_PREFIX = "session_item_"
     SAVE_AS_MENU_DOWN_STEPS = 3
+    MESSAGE_READ_SCROLL_STEPS = 3
+    MESSAGE_READ_MAX_SCROLLS = 12
+    MESSAGE_READ_MAX_STALLED_ROUNDS = 3
+    MESSAGE_RESTORE_MAX_ATTEMPTS = 6
+    MESSAGE_RESTORE_MAX_STALLED_ROUNDS = 2
 
     DEFAULT_WINDOW_TITLE = "微信"
 
@@ -408,6 +414,62 @@ class WeChatDesktopAdapter:
         if not msg_list:
             return {"success": False, "error": "Message list not found", "messages": []}
 
+        initial_visible_messages = self._read_visible_messages(
+            msg_list,
+            include_timestamps=include_timestamps,
+        )
+        messages = list(initial_visible_messages)
+
+        restored_scroll_steps = 0
+        stalled_rounds = 0
+        try:
+            while (
+                last_n is not None
+                and last_n > 0
+                and len(messages) < last_n
+                and restored_scroll_steps < self.MESSAGE_READ_MAX_SCROLLS
+            ):
+                scroll_result = self.scroll_message_list(direction="up", steps=self.MESSAGE_READ_SCROLL_STEPS)
+                if not scroll_result.get("success"):
+                    break
+                restored_scroll_steps += self.MESSAGE_READ_SCROLL_STEPS
+
+                refreshed_window = self._get_wechat_window()["window"]
+                refreshed_list = self._find_message_list(refreshed_window)
+                if not refreshed_list:
+                    break
+
+                older_messages = self._read_visible_messages(
+                    refreshed_list,
+                    include_timestamps=include_timestamps,
+                )
+                merged_messages = older_messages + compute_new_messages(older_messages, messages)
+                if len(merged_messages) <= len(messages):
+                    stalled_rounds += 1
+                    if stalled_rounds >= self.MESSAGE_READ_MAX_STALLED_ROUNDS:
+                        break
+                    continue
+                stalled_rounds = 0
+                messages = merged_messages
+        finally:
+            if restored_scroll_steps > 0:
+                self._restore_message_list_to_initial_bottom(
+                    initial_visible_messages=initial_visible_messages,
+                    include_timestamps=include_timestamps,
+                    initial_restore_steps=restored_scroll_steps,
+                )
+
+        if last_n is not None and last_n > 0:
+            messages = messages[-last_n:]
+
+        return {"success": True, "message_count": len(messages), "messages": messages}
+
+    def _read_visible_messages(
+        self,
+        msg_list: Any,
+        *,
+        include_timestamps: bool,
+    ) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         for index, item in enumerate(msg_list.children()):
             try:
@@ -430,11 +492,48 @@ class WeChatDesktopAdapter:
                 )
             except Exception:
                 pass
+        return messages
 
-        if last_n is not None and last_n > 0:
-            messages = messages[-last_n:]
+    def _restore_message_list_to_initial_bottom(
+        self,
+        *,
+        initial_visible_messages: list[dict[str, Any]],
+        include_timestamps: bool,
+        initial_restore_steps: int,
+    ) -> None:
+        self.scroll_message_list(direction="down", steps=initial_restore_steps)
 
-        return {"success": True, "message_count": len(messages), "messages": messages}
+        target_signature = self._message_signature(initial_visible_messages)
+        stalled_rounds = 0
+        previous_signature: tuple[str, ...] | None = None
+        for _ in range(self.MESSAGE_RESTORE_MAX_ATTEMPTS):
+            current_messages = self._read_current_visible_messages(include_timestamps=include_timestamps)
+            current_signature = self._message_signature(current_messages)
+            if current_signature == target_signature:
+                return
+            if previous_signature == current_signature:
+                stalled_rounds += 1
+                if stalled_rounds >= self.MESSAGE_RESTORE_MAX_STALLED_ROUNDS:
+                    return
+            else:
+                stalled_rounds = 0
+            previous_signature = current_signature
+
+            scroll_result = self.scroll_message_list(direction="down", steps=self.MESSAGE_READ_SCROLL_STEPS)
+            if not scroll_result.get("success"):
+                return
+
+    def _read_current_visible_messages(self, *, include_timestamps: bool) -> list[dict[str, Any]]:
+        ctx = self._get_wechat_window()
+        window = ctx["window"]
+        msg_list = self._find_message_list(window)
+        if not msg_list:
+            return []
+        return self._read_visible_messages(msg_list, include_timestamps=include_timestamps)
+
+    @staticmethod
+    def _message_signature(messages: list[dict[str, Any]]) -> tuple[str, ...]:
+        return tuple(f"{message.get('type')}|{message.get('title')}" for message in messages)
 
     def _parse_message_type(self, title: str) -> str:
         title_stripped = title.strip()
