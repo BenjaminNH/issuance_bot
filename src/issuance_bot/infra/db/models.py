@@ -120,10 +120,15 @@ class IntentRun(SQLModel, table=True):
     trigger_reason: str
     result_intent: IntentType = Field(default=IntentType.UNKNOWN, index=True)
     execution_status: str = Field(default="completed", index=True)
+    window_action: str = Field(default="process", index=True)
+    episode_count: int = 1
     used_rule_fallback: bool = False
     confidence: float | None = None
     prompt_excerpt: str | None = Field(default=None, sa_column=Column(Text))
     llm_error: str | None = Field(default=None, sa_column=Column(Text))
+    analyzed_event_ids_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    consumed_event_ids_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    analysis_summary_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     fallback_preview_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

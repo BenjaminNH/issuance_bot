@@ -32,8 +32,13 @@ def _upgrade_sqlite_schema(engine: Engine) -> None:
     migrations: dict[str, list[tuple[str, str]]] = {
         "intentrun": [
             ("execution_status", "ALTER TABLE intentrun ADD COLUMN execution_status VARCHAR NOT NULL DEFAULT 'completed'"),
+            ("window_action", "ALTER TABLE intentrun ADD COLUMN window_action VARCHAR NOT NULL DEFAULT 'process'"),
+            ("episode_count", "ALTER TABLE intentrun ADD COLUMN episode_count INTEGER NOT NULL DEFAULT 1"),
             ("used_rule_fallback", "ALTER TABLE intentrun ADD COLUMN used_rule_fallback BOOLEAN NOT NULL DEFAULT 0"),
             ("llm_error", "ALTER TABLE intentrun ADD COLUMN llm_error TEXT"),
+            ("analyzed_event_ids_json", "ALTER TABLE intentrun ADD COLUMN analyzed_event_ids_json JSON"),
+            ("consumed_event_ids_json", "ALTER TABLE intentrun ADD COLUMN consumed_event_ids_json JSON"),
+            ("analysis_summary_json", "ALTER TABLE intentrun ADD COLUMN analysis_summary_json JSON"),
             ("fallback_preview_json", "ALTER TABLE intentrun ADD COLUMN fallback_preview_json JSON"),
             ("updated_at", "ALTER TABLE intentrun ADD COLUMN updated_at DATETIME"),
         ],

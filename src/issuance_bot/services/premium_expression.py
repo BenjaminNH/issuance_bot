@@ -150,6 +150,63 @@ def resolve_premium_expression(
     )
 
 
+def resolve_amount_semantics(
+    *,
+    kind: str,
+    raw_amount: int | None,
+    raw_text: str | None = None,
+    catalog: dict[str, Any] | None = None,
+    catalog_path: str | Path | None = None,
+) -> PremiumExpressionResolution:
+    normalized_kind = str(kind or "none").strip().lower()
+    if normalized_kind == "accident_addon" and raw_amount is not None:
+        return PremiumExpressionResolution(
+            expression_type="accident_addon",
+            source="llm_accident_addon",
+            raw_text=raw_text,
+            raw_amount=int(raw_amount),
+            resolved_accident_amount=int(raw_amount),
+        )
+    if normalized_kind == "total_quote" and raw_amount is not None:
+        catalog_payload = catalog if isinstance(catalog, dict) else load_motorcycle_premium_catalog(catalog_path)
+        entry = _resolve_total_quote_entry(
+            catalog_payload,
+            total_amount=int(raw_amount),
+            include_tax_hint=False,
+        )
+        if entry is None:
+            return PremiumExpressionResolution(
+                expression_type="total_quote",
+                source="llm_total_quote_unresolved",
+                raw_text=raw_text,
+                raw_amount=int(raw_amount),
+            )
+        return PremiumExpressionResolution(
+            expression_type="total_quote",
+            source="llm_total_quote_catalog",
+            raw_text=raw_text,
+            raw_amount=int(raw_amount),
+            resolved_accident_amount=int(entry["accident_amount"]),
+            resolved_compulsory_amount=entry.get("compulsory_amount"),
+            resolved_tax_amount=entry.get("tax_amount"),
+            resolved_tax_formula=entry.get("tax_formula"),
+            catalog_entry_key=str(entry.get("entry_key") or ""),
+        )
+    if normalized_kind == "ambiguous":
+        return PremiumExpressionResolution(
+            expression_type="ambiguous",
+            source="llm_ambiguous",
+            raw_text=raw_text,
+            raw_amount=int(raw_amount) if raw_amount is not None else None,
+        )
+    return PremiumExpressionResolution(
+        expression_type="unknown",
+        source="none",
+        raw_text=raw_text,
+        raw_amount=int(raw_amount) if raw_amount is not None else None,
+    )
+
+
 def _to_int(value: object) -> int | None:
     try:
         return int(value) if value is not None else None

@@ -55,6 +55,33 @@ class IntentRepository:
         )
         return events
 
+    def list_recent_processed_events_for_session(
+        self,
+        *,
+        session_id: str,
+        before: datetime,
+        limit: int,
+    ) -> list[InboundEvent]:
+        statement = (
+            select(InboundEvent)
+            .where(
+                InboundEvent.session_id == session_id,
+                InboundEvent.processed_status == ProcessingStatus.COMPLETED,
+                InboundEvent.captured_at <= before,
+            )
+            .order_by(InboundEvent.captured_at.desc(), InboundEvent.id.desc())
+            .limit(limit)
+        )
+        events = list(self.db_session.exec(statement))
+        events.sort(
+            key=lambda event: (
+                event.captured_at,
+                int((event.raw_payload or {}).get("window_index", 0) or 0),
+                event.id,
+            )
+        )
+        return events
+
     def list_media_assets_for_event_ids(self, event_ids: list[str]) -> dict[str, list[MediaAsset]]:
         if not event_ids:
             return {}
@@ -207,10 +234,15 @@ class IntentRepository:
         trigger_reason: str,
         result_intent: IntentType,
         execution_status: str = "completed",
+        window_action: str = "process",
+        episode_count: int = 1,
         used_rule_fallback: bool = False,
         confidence: float | None,
         prompt_excerpt: str | None,
         llm_error: str | None = None,
+        analyzed_event_ids_json: list[str] | None = None,
+        consumed_event_ids_json: list[str] | None = None,
+        analysis_summary_json: dict[str, Any] | None = None,
         fallback_preview_json: dict[str, Any] | None = None,
     ) -> IntentRun:
         resolved_run_id = intent_run_id or run_id
@@ -228,10 +260,15 @@ class IntentRepository:
                 trigger_reason=trigger_reason,
                 result_intent=result_intent,
                 execution_status=execution_status,
+                window_action=window_action,
+                episode_count=episode_count,
                 used_rule_fallback=used_rule_fallback,
                 confidence=confidence,
                 prompt_excerpt=prompt_excerpt,
                 llm_error=llm_error,
+                analyzed_event_ids_json=list(analyzed_event_ids_json or []),
+                consumed_event_ids_json=list(consumed_event_ids_json or []),
+                analysis_summary_json=dict(analysis_summary_json or {}) or None,
                 fallback_preview_json=dict(fallback_preview_json or {}) or None,
                 updated_at=now,
             )
@@ -243,10 +280,15 @@ class IntentRepository:
             run.trigger_reason = trigger_reason
             run.result_intent = result_intent
             run.execution_status = execution_status
+            run.window_action = window_action
+            run.episode_count = episode_count
             run.used_rule_fallback = used_rule_fallback
             run.confidence = confidence
             run.prompt_excerpt = prompt_excerpt
             run.llm_error = llm_error
+            run.analyzed_event_ids_json = list(analyzed_event_ids_json or [])
+            run.consumed_event_ids_json = list(consumed_event_ids_json or [])
+            run.analysis_summary_json = dict(analysis_summary_json or {}) or None
             run.fallback_preview_json = dict(fallback_preview_json or {}) or None
             run.updated_at = now
         self.db_session.add(run)

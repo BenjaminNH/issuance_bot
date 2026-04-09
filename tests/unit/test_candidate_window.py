@@ -227,3 +227,67 @@ def test_candidate_window_flags_multiple_open_cases(tmp_path: Path) -> None:
     assert window.open_case_count == 2
     assert window.has_multiple_open_cases is True
     assert "multiple_open_cases" in window.trigger_reasons
+
+
+def test_candidate_window_includes_recent_processed_context_and_open_case_summary(tmp_path: Path) -> None:
+    with _build_session(tmp_path) as session:
+        session.add(ChatSession(id="wechat_desktop:testbot", session_name="testbot"))
+        session.add(
+            IssuanceCase(
+                id="case-1",
+                source_session_id="wechat_desktop:testbot",
+                status=CaseStatus.COLLECTING_MATERIALS,
+                accident_insurance_amount=200,
+                accident_insurance_amount_source="default",
+                received_materials_json=["id_card"],
+                missing_materials_json=["vehicle_license"],
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-processed-1",
+                session_id="wechat_desktop:testbot",
+                captured_at=datetime(2026, 4, 6, 10, 0, tzinfo=timezone.utc),
+                message_type="text",
+                text_preview="意外险也要",
+                fingerprint="fp-processed-1",
+                processed_status=ProcessingStatus.COMPLETED,
+                raw_payload={"type": "text", "title": "意外险也要", "window_index": 0},
+            )
+        )
+        session.add(
+            InboundEvent(
+                id="evt-pending-1",
+                session_id="wechat_desktop:testbot",
+                captured_at=datetime(2026, 4, 6, 10, 1, tzinfo=timezone.utc),
+                message_type="text",
+                text_preview="300",
+                fingerprint="fp-pending-1",
+                processed_status=ProcessingStatus.PENDING,
+                raw_payload={"type": "text", "title": "300", "window_index": 1},
+            )
+        )
+        session.commit()
+
+        window = CandidateWindowBuilder(session).build_for_session(
+            session_id="wechat_desktop:testbot",
+            window_size=20,
+        )
+
+    assert window is not None
+    assert [event.id for event in window.events] == ["evt-pending-1"]
+    assert [event.id for event in window.recent_processed_events] == ["evt-processed-1"]
+    assert window.recent_context_fragments == ["意外险也要"]
+    assert window.open_case_summaries == [
+        {
+            "case_id": "case-1",
+            "status": "collecting_materials",
+            "customer_display_name": None,
+            "accident_insurance_amount": 200,
+            "accident_insurance_amount_source": "default",
+            "required_fields_ready": False,
+            "received_materials": ["id_card"],
+            "missing_materials": ["vehicle_license"],
+            "payment_qr_sent_at": None,
+        }
+    ]

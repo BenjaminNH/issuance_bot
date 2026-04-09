@@ -103,7 +103,7 @@ class IntentWorker:
             processed_count = sum(
                 1
                 for result in results
-                if result.get("status") in {"processed", "processed_with_rule_fallback"}
+                if result.get("status") in {"processed", "processed_with_rule_fallback", "processed_split"}
             )
             summary = {
                 "worker": "intent_worker",

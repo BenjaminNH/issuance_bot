@@ -8,6 +8,7 @@ from issuance_bot.infra.db.models import InboundEvent, IssuanceCase, OcrResult
 from issuance_bot.services.premium_expression import (
     PremiumExpressionResolution,
     load_motorcycle_premium_catalog,
+    resolve_amount_semantics,
     resolve_premium_expression,
 )
 
@@ -124,12 +125,16 @@ class CaseRequirementsBuilder:
         events: list[InboundEvent],
         ocr_results: list[OcrResult],
         existing_case: IssuanceCase | None = None,
+        amount_semantics: dict[str, Any] | None = None,
+        llm_party_hints: list[dict[str, Any]] | None = None,
+        payment_signal: dict[str, Any] | None = None,
     ) -> CaseRequirementsSummary:
         text_fragments = self._collect_texts(events)
         premium_catalog = self._resolve_premium_catalog()
         premium_expression = self._extract_premium_expression(
             text_fragments,
             premium_catalog=premium_catalog,
+            amount_semantics=amount_semantics,
         )
         accident_amount, amount_source = self._extract_accident_amount(
             premium_expression=premium_expression,
@@ -152,7 +157,10 @@ class CaseRequirementsBuilder:
         if explicit_mobile:
             contact_mobile = explicit_mobile
         explicit_party_hints = self._extract_party_hints(text_fragments)
-        if explicit_party_hints.get("mentions"):
+        llm_party_hints_payload = self._coerce_party_hints_from_llm(llm_party_hints)
+        if llm_party_hints_payload.get("mentions"):
+            party_hints = llm_party_hints_payload
+        elif explicit_party_hints.get("mentions"):
             party_hints = explicit_party_hints
 
         for result in ocr_results:
@@ -184,12 +192,16 @@ class CaseRequirementsBuilder:
                 field_sources["vehicle_profile"] = "ocr"
         if premium_expression.expression_type != "unknown":
             extracted_fields["premium_expression"] = premium_expression.as_dict()
-            field_sources["premium_expression"] = "chat_expression"
+            field_sources["premium_expression"] = premium_expression.source
         if party_hints.get("mentions"):
             extracted_fields["party_hints"] = party_hints
             extracted_fields["role_mentions"] = list(party_hints.get("mentions", []))
-            field_sources["party_hints"] = "chat_hint"
-            field_sources["role_mentions"] = "chat_hint"
+            hint_source = self._party_hint_source(party_hints)
+            field_sources["party_hints"] = hint_source
+            field_sources["role_mentions"] = hint_source
+        if isinstance(payment_signal, dict) and str(payment_signal.get("kind") or "").strip().lower() not in {"", "none"}:
+            extracted_fields["payment_signal"] = dict(payment_signal)
+            field_sources["payment_signal"] = "llm_payment_signal"
         field_sources["accident_insurance_amount"] = amount_source
         material_requirements_ready = not missing_material_specs
         required_fields_ready = material_requirements_ready and bool(contact_mobile)
@@ -235,7 +247,18 @@ class CaseRequirementsBuilder:
         text_fragments: list[str],
         *,
         premium_catalog: dict[str, Any],
+        amount_semantics: dict[str, Any] | None = None,
     ) -> PremiumExpressionResolution:
+        if isinstance(amount_semantics, dict):
+            resolved = resolve_amount_semantics(
+                kind=str(amount_semantics.get("kind") or amount_semantics.get("expression_type") or "none"),
+                raw_amount=amount_semantics.get("raw_amount"),
+                raw_text=str(amount_semantics.get("raw_text") or "") or None,
+                catalog=premium_catalog,
+                catalog_path=self.config.premium_catalog_path,
+            )
+            if resolved.expression_type != "unknown":
+                return resolved
         return resolve_premium_expression(
             text_fragments,
             catalog=premium_catalog,
@@ -249,8 +272,13 @@ class CaseRequirementsBuilder:
         existing_case: IssuanceCase | None,
     ) -> tuple[int, str]:
         if premium_expression.resolved_accident_amount is not None:
-            if premium_expression.source == "chat_total_quote_catalog":
-                return int(premium_expression.resolved_accident_amount), "chat_total_quote_catalog"
+            if premium_expression.source in {
+                "chat_total_quote_catalog",
+                "llm_total_quote_catalog",
+                "llm_total_quote_unresolved",
+                "llm_accident_addon",
+            }:
+                return int(premium_expression.resolved_accident_amount), premium_expression.source
             return int(premium_expression.resolved_accident_amount), "chat_explicit"
         if existing_case is not None:
             return (
@@ -457,6 +485,43 @@ class CaseRequirementsBuilder:
                         }
                     )
         return {"mentions": mentions}
+
+    @staticmethod
+    def _coerce_party_hints_from_llm(value: list[dict[str, Any]] | None) -> dict[str, Any]:
+        if not isinstance(value, list):
+            return {"mentions": []}
+        mentions: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "unknown").strip() or "unknown"
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            key = (role, name)
+            if key in seen:
+                continue
+            seen.add(key)
+            mentions.append(
+                {
+                    "role": role,
+                    "name": name,
+                    "source": "llm",
+                    "text": str(item.get("source_text") or "").strip() or None,
+                    "confidence": item.get("confidence"),
+                }
+            )
+        return {"mentions": mentions}
+
+    @staticmethod
+    def _party_hint_source(party_hints: dict[str, Any]) -> str:
+        mentions = party_hints.get("mentions")
+        if not isinstance(mentions, list) or not mentions:
+            return "chat_hint"
+        if any(str(item.get("source") or "").strip().lower() == "llm" for item in mentions if isinstance(item, dict)):
+            return "llm_party_hint"
+        return "chat_hint"
 
     def _merge_vehicle_profile(self, *, result: OcrResult, vehicle_profile: dict[str, Any]) -> dict[str, Any]:
         doc_type = str(result.doc_type or "").strip().lower()

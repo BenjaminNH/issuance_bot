@@ -85,8 +85,13 @@ def test_init_db_upgrades_legacy_intentrun_schema(tmp_path: Path) -> None:
 
     columns = {column["name"] for column in inspect(engine).get_columns("intentrun")}
     assert "execution_status" in columns
+    assert "window_action" in columns
+    assert "episode_count" in columns
     assert "used_rule_fallback" in columns
     assert "llm_error" in columns
+    assert "analyzed_event_ids_json" in columns
+    assert "consumed_event_ids_json" in columns
+    assert "analysis_summary_json" in columns
     assert "fallback_preview_json" in columns
     assert "updated_at" in columns
 
